@@ -3,7 +3,7 @@
 // The brand theme in force, and how widgets reach it. TrobarApp rebuilds its
 // themes when brandNotifier changes; the Settings screen writes it.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'brand_tokens.dart';
 

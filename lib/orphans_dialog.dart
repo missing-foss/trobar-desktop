@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 missing-foss
 // SPDX-License-Identifier: GPL-3.0-or-later
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:path/path.dart' as p;
 
 import 'l10n/gen/app_localizations.dart';
+import 'sync_engine.dart';
+import 'sync_messages.dart';
 
 /// What the person chose about files on the card that no track claims.
 class OrphansChoice {
@@ -123,3 +127,53 @@ class _OrphansDialogState extends State<OrphansDialog> {
     );
   }
 }
+
+/// Deleting audio, or more than [orphansBulkDelete] files, asks a second
+/// time with the count and the size: one "Select all" must not be enough to
+/// wipe music someone put on the card. True when confirmed; a small
+/// deletion of other files needs no second question.
+Future<bool> confirmOrphansDelete(BuildContext context, SyncEngine engine, List<String> paths) async {
+  if (!needsSecondQuestion(paths)) return true;
+  final audio = audioCount(paths);
+  final bytes = await engine.sizeOf(paths);
+  if (!context.mounted) return false;
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (context) {
+      final l = AppLocalizations.of(context);
+      return AlertDialog(
+        key: orphansConfirmKey,
+        title: Text(l.orphansConfirmTitle(paths.length)),
+        content: Text(l.orphansConfirmBody(sizeText(l, bytes), audio)),
+        actions: [
+          FilledButton(onPressed: () => Navigator.pop(context, false), child: Text(l.cancel)),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: Text(l.orphansConfirmDelete(paths.length))),
+        ],
+      );
+    },
+  );
+  return yes ?? false;
+}
+
+/// Above this many files, a deletion asks twice even with no audio in it.
+const orphansBulkDelete = 20;
+
+/// The second question's dialog, for tests to find.
+const orphansConfirmKey = Key('orphans-confirm');
+
+/// A size as people read it: whole megabytes (at least 1) under a gigabyte,
+/// gigabytes to one decimal above, rounded up so it never says less.
+String sizeText(AppLocalizations l, int bytes) => bytes < 1e9
+    ? l.sizeMegabytes('${(bytes / 1e6).ceil().clamp(1, 999)}')
+    : l.sizeGigabytes(gbUp(bytes));
+
+/// How many of [paths] are music, by extension, whatever its case: FAT
+/// cards often carry upper-case names.
+int audioCount(List<String> paths) => paths
+    .where((path) => audioExtensions.contains(p.extension(path).replaceFirst('.', '').toLowerCase()))
+    .length;
+
+/// Whether deleting [paths] asks a second time: any music, or more than
+/// [orphansBulkDelete] files.
+bool needsSecondQuestion(List<String> paths) =>
+    audioCount(paths) > 0 || paths.length > orphansBulkDelete;

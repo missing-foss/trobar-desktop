@@ -5,7 +5,7 @@
 // pressed. Each such sync is also reported to the server, which counts them
 // for its own card (shown to administrators in the web UI).
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'api_client.dart';
 import 'app_prefs.dart';

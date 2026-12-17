@@ -9,11 +9,13 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'paired_card.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:trobar_desktop/app_prefs.dart';
+import 'package:trobar_desktop/l10n/delegates.dart';
 import 'package:trobar_desktop/l10n/gen/app_localizations.dart';
 import 'package:trobar_desktop/main.dart';
 import 'package:trobar_desktop/models.dart';
@@ -24,11 +26,25 @@ void main() {
   late Directory root;
   late List<String> paths;
   setUp(() async {
-    root = Directory.systemTemp.createTempSync('trobar_unattended');
+    root = pairedCardSync('trobar_unattended');
     paths = [];
-    await AppPrefs.load(file: File('${root.path}/prefs.json'));
+    await loadPrefsOffCard();
   });
   tearDown(() => root.deleteSync(recursive: true));
+
+  /// Real time for the card's I/O, then a frame, until [done] (about 10 s at
+  /// most). A fixed wait would end the test while a sync still writes to the
+  /// card on a slower machine, and on Windows that blocks deleting it.
+  Future<void> pumpUntil(WidgetTester tester, bool Function() done, String what) async {
+    for (var i = 0; i < 500; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+      if (done()) return;
+    }
+    fail('still waiting after about 10 s for $what');
+  }
+
+  bool syncIdle() => find.byIcon(Icons.sync).evaluate().isNotEmpty;
 
   /// A server that believes track 7 is on the card (it isn't), and records
   /// every request path.
@@ -57,14 +73,19 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.runAsync(() async {
       await tester.pumpWidget(MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: CardScreen(
             root: root, config: _config, autoSync: autoSync, client: server()),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
     });
-    await tester.pump();
+    // Until the card has loaded and, for an automatic sync, that sync has run
+    // to its end: a test that stops earlier leaves it writing to the card.
+    await pumpUntil(
+        tester,
+        () => paths.contains('/api/device/info') &&
+            (!autoSync || (paths.contains('/api/device/changes') && syncIdle())),
+        'the card to load');
     return AppLocalizations.of(tester.element(find.byType(CardScreen)));
   }
 
@@ -97,14 +118,11 @@ void main() {
   testWidgets('a manual sync still asks about the missing tracks',
       (tester) async {
     final l = await open(tester, autoSync: false);
-    await tester.runAsync(() async {
-      await tester.tap(find.byIcon(Icons.sync));
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-    });
-    await tester.pump();
+    await tester.runAsync(() async => tester.tap(find.byIcon(Icons.sync)));
+    await pumpUntil(tester, () => find.text(l.missingTitle(1)).evaluate().isNotEmpty, 'the missing-tracks question');
     expect(find.text(l.missingTitle(1)), findsOneWidget);
     await tester.tap(find.text(l.cancel));
-    await tester.pump();
+    await pumpUntil(tester, syncIdle, 'the cancelled sync to end');
     await finish(tester);
   });
 
@@ -114,11 +132,8 @@ void main() {
     await tester.runAsync(
         () => File('${root.path}/Mine/song.mp3').create(recursive: true));
     final l = await open(tester, autoSync: false);
-    await tester.runAsync(() async {
-      await tester.tap(find.byIcon(Icons.sync));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-    });
-    await tester.pump();
+    await tester.runAsync(() async => tester.tap(find.byIcon(Icons.sync)));
+    await pumpUntil(tester, () => find.text(l.orphansTitle(1)).evaluate().isNotEmpty, 'the orphans question');
 
     expect(find.text(l.orphansTitle(1)), findsOneWidget);
     expect(find.widgetWithText(FilledButton, l.keep), findsOneWidget);
@@ -126,8 +141,7 @@ void main() {
     final delete = tester.widget<TextButton>(find.widgetWithText(TextButton, l.orphansDeleteSelected(0)));
     expect(delete.onPressed, isNull);
     await tester.tap(find.text(l.keep));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
-    await tester.pump();
+    await pumpUntil(tester, syncIdle, 'the sync to end');
     expect(File('${root.path}/Mine/song.mp3').existsSync(), isTrue);
     await finish(tester);
   });

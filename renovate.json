@@ -4,7 +4,8 @@
     "Version bumps for the pins nobody would otherwise refresh: the Dart packages and their lockfile, the Flutter toolchain in .tool-versions, and the workflow actions.",
     "Renovate opens one pull request per group, weekly, and stops; review, CI and the merge desk take it from there like any other.",
     "minimumReleaseAge is the cool-down: nothing younger than three days is proposed.",
-    "constraints.flutter is the Flutter Renovate regenerates pubspec.lock with. Renovate does not read .tool-versions, and left alone it would use the newest Flutter, which can resolve a lock the pinned one cannot. The Flutter toolchain pull request moves it together with .tool-versions and the manifest's surface line (the regex managers below), and dev/verify.sh checks it equals .tool-versions."
+    "constraints.flutter is the Flutter Renovate regenerates pubspec.lock with. Renovate does not read .tool-versions, and left alone it would use the newest Flutter, which can resolve a lock the pinned one cannot. The Flutter toolchain pull request moves it together with .tool-versions and the manifest's surface line (the regex managers below), and dev/verify.sh checks it equals .tool-versions.",
+    "reviewers and assignees: every pull request Renovate opens asks reviewer-bot for a review and is assigned to trobar-bot, who owns this repository and, when one arrives red, adds by hand what Renovate cannot (the Flutter archive checksum)."
   ],
   "extends": [
     "config:recommended"
@@ -23,6 +24,8 @@
   ],
   "pinDigests": true,
   "automerge": false,
+  "reviewers": ["reviewer-bot"],
+  "assignees": ["trobar-bot"],
   "rebaseWhen": "behind-base-branch",
   "lockFileMaintenance": {
     "enabled": true,
@@ -32,7 +35,7 @@
     ]
   },
   "constraints": {
-    "flutter": "3.47.9"
+    "flutter": "3.50.3"
   },
   "packageRules": [
     {

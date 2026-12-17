@@ -54,9 +54,31 @@ void main() {
       expect(fr.missingTitle(2), '2 morceaux introuvables sur cette carte');
       expect(fr.syncSummary(1, 0), 'Synchronisé : 1 téléchargé, 0 supprimé');
       expect(fr.syncSummary(5, 2), 'Synchronisé : 5 téléchargés, 2 supprimés');
+      expect(fr.syncInterrupted(2, 0), 'Interrompue : 2 téléchargés, 0 supprimé');
+      expect(fr.syncInterrupted(1, 3), 'Interrompue : 1 téléchargé, 3 supprimés');
       expect(fr.orphansTitle(4),
           '4 fichiers sur cette carte ne sont pas gérés par Trobar');
       expect(fr.syncStopped(1), startsWith('Synchro arrêtée : 1 téléchargé avant'));
+    });
+    test("the questions about missing and gone tracks speak of one track as one", () {
+      expect(fr.missingBody(1), startsWith("Le serveur s'attendait à trouver ce fichier ici. Le retélécharger"));
+      expect(fr.missingBody(2), startsWith("Le serveur s'attendait à trouver ces fichiers ici. Les retélécharger"));
+      expect(fr.leaveDeleted(1), 'Le laisser supprimé');
+      expect(fr.leaveDeleted(2), 'Laisser supprimés');
+      expect(fr.goneBody(1), startsWith('Son fichier a quitté'));
+      expect(fr.goneBody(1), contains('La copie sur cette carte reste'));
+      expect(fr.goneBody(2), startsWith('Leurs fichiers ont quitté'));
+      expect(fr.goneBodyNoCopy(1), startsWith('Trobar a voulu le télécharger, mais son fichier'));
+      expect(fr.goneShowWhich(1), 'Voir lequel');
+      expect(fr.goneShowWhich(2), 'Voir lesquels');
+      expect(fr.goneForget(1), "L'oublier");
+      expect(fr.goneForget(2), 'Les oublier');
+      expect(fr.goneDeleteBody(1), "Il n'est plus sur le serveur : Trobar ne pourra pas le retélécharger.");
+      expect(fr.goneDeleteBody(3), startsWith('Ils ne sont plus'));
+      expect(en.goneForget(1), 'Forget it');
+      expect(en.goneDeleteBody(1), startsWith("It's no longer"));
+      expect(en.missingBody(1), startsWith('The server expected this file'));
+      expect(en.leaveDeleted(1), 'Leave it deleted');
     });
   });
 

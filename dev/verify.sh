@@ -147,6 +147,9 @@ step "vendored guards match their declared versions"
 # nothing reporting it, is why the canonical repository exists.
 dev/guards/verify-vendored.sh || fail=1
 
+step "GitHub workflow actions: allowed, SHA-pinned, Node.js 24"
+python3 dev/guards/check-workflow-actions.py || fail=1
+
 step "Tracker references in published prose"
 # Public docs must stand alone: an issue number that outlives the tracker it
 # points at is worse than no citation. Excludes fenced blocks, inline code, hex
@@ -177,6 +180,21 @@ if [ -f .tool-versions ]; then
     echo "PIN DRIFT: .tool-versions says flutter $tv_flutter, renovate.json constraints say '${rn_flutter}'"; fail=1
   else
     echo "ok (flutter $tv_flutter in .tool-versions and renovate.json)"
+  fi
+  # The forge CI checks the downloaded Flutter archive against FLUTTER_SHA256,
+  # and fails closed when FLUTTER_SHA256_IS_FOR names another version than
+  # .tool-versions. Renovate moves the pin but cannot move the sum, so check it
+  # here too: the owner sees it before pushing, not one CI run later.
+  # Every workflow folder is read: whichever names it must agree.
+  ci_sha_for=$(sed -nE 's/^[[:space:]]*FLUTTER_SHA256_IS_FOR:[[:space:]]*"?([^"[:space:]]*)"?.*/\1/p' .[!.]*/workflows/*.yml 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/ $//')
+  if [ -n "$tv_flutter" ]; then
+    if [ -z "$ci_sha_for" ]; then
+      echo "FAIL: no workflow names FLUTTER_SHA256_IS_FOR"; fail=1
+    elif [ "$tv_flutter" != "$ci_sha_for" ]; then
+      echo "PIN DRIFT: .tool-versions says flutter $tv_flutter, FLUTTER_SHA256 is for $ci_sha_for: set FLUTTER_SHA256 to the sha256 releases_linux.json lists for flutter_linux_${tv_flutter}-stable.tar.xz, and FLUTTER_SHA256_IS_FOR to $tv_flutter"; fail=1
+    else
+      echo "ok (FLUTTER_SHA256 is for flutter $tv_flutter)"
+    fi
   fi
 else
   echo "SKIP (no .tool-versions in this repo)"

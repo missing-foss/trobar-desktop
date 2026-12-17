@@ -7,12 +7,15 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'paired_card.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:trobar_desktop/api_client.dart';
 import 'package:trobar_desktop/app_prefs.dart';
+import 'package:trobar_desktop/card_store.dart';
+import 'package:trobar_desktop/l10n/delegates.dart';
 import 'package:trobar_desktop/l10n/gen/app_localizations.dart';
 import 'package:trobar_desktop/main.dart';
 import 'package:trobar_desktop/models.dart';
@@ -24,7 +27,7 @@ void main() {
   late Directory root;
   late File prefsFile;
   setUp(() async {
-    root = Directory.systemTemp.createTempSync('trobar_thanks');
+    root = pairedCardSync('trobar_thanks');
     prefsFile = File('${root.path}/prefs.json');
     await AppPrefs.load(file: prefsFile);
   });
@@ -37,7 +40,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
       locale: locale,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: appLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: HomeScreen(discover: () async => [], openUrl: openUrl),
     ));
@@ -129,21 +132,34 @@ void main() {
   });
 
   testWidgets('a sync that ends in an error is not counted', (tester) async {
+    final paths = <String>[];
+    SyncOutcome? outcome;
     await tester.runAsync(() async {
       await tester.pumpWidget(MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: CardScreen(
             root: root,
             config: _config,
             autoSync: true,
-            client: MockClient((req) async => req.url.path == '/api/device/changes'
-                ? http.Response('boom', 500)
-                : http.Response('{"name": "Card"}', 200))),
+            client: MockClient((req) async {
+              paths.add(req.url.path);
+              return req.url.path == '/api/device/changes'
+                  ? http.Response('boom', 500)
+                  : http.Response('{"name": "Card"}', 200);
+            })),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Real I/O on the real clock: wait for the outcome the sync writes on
+      // the card (about 10 s at most), not a fixed delay. The sync closes
+      // its log before writing it, so no log write outlives the test.
+      for (var i = 0; i < 500 && outcome?.error == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        outcome = await readSyncOutcome(root);
+      }
     });
     await tester.pump();
+    expect(paths, contains('/api/device/changes'));
+    expect(outcome?.error, isNotNull);
     expect(AppPrefs.instance.syncsCompleted, 0);
     await finish(tester);
   });
@@ -152,7 +168,7 @@ void main() {
     final paths = <String>[];
     await tester.runAsync(() async {
       await tester.pumpWidget(MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: CardScreen(
             root: root,
@@ -167,7 +183,15 @@ void main() {
               return http.Response('{"name": "Card", "status": "ok"}', 200);
             })),
       ));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Real I/O on the real clock: wait for the outcome (about 10 s at
+      // most), not a fixed delay, which a slow machine outlasts.
+      for (var i = 0;
+          i < 500 &&
+              (AppPrefs.instance.syncsCompleted < 1 ||
+                  !paths.contains('/api/device/sync-completed'));
+          i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
     });
     await tester.pump();
     expect(AppPrefs.instance.syncsCompleted, 1);

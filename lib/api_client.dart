@@ -52,11 +52,43 @@ class ApiClient {
   final Duration requestTimeout;
   final Duration idleTimeout;
 
+  /// While a write to the card is waited on, how often the card is checked
+  /// for, and how long that check may take before the card counts as gone.
+  /// A card pulled out mid-write can leave the write neither done nor
+  /// failed, for good.
+  final Duration cardCheckEvery;
+  final Duration cardCheckTimeout;
+
+  /// Where a download is written; a test gives its own sink.
+  final IOSink Function(File dest, FileMode mode) openSink;
+
   ApiClient(this.config,
       {http.Client? httpClient,
       this.requestTimeout = const Duration(seconds: 30),
-      this.idleTimeout = const Duration(seconds: 60)})
-      : _http = httpClient ?? http.Client();
+      this.idleTimeout = const Duration(seconds: 60),
+      this.cardCheckEvery = const Duration(seconds: 2),
+      this.cardCheckTimeout = const Duration(seconds: 5),
+      IOSink Function(File dest, FileMode mode)? openSink})
+      : _http = httpClient ?? http.Client(),
+        openSink = openSink ?? ((f, m) => f.openWrite(mode: m));
+
+  /// Waits for [write], a write to the card, while checking every
+  /// [cardCheckEvery] that the card is still there ([cardGone]). When it
+  /// isn't, or the check doesn't answer within [cardCheckTimeout], the write
+  /// is given up with a [CardWriteGivenUp], as a write that failed.
+  Future<void> _cardWrite(Future<void> write, File dest, Future<bool> Function()? cardGone) async {
+    if (cardGone == null) return write;
+    // Given up on, the write may still fail later: that is no news.
+    write.ignore();
+    final finished = write.then((_) => true, onError: (_) => true);
+    while (!await Future.any([finished, Future<bool>.delayed(cardCheckEvery, () => false)])) {
+      final gone = await cardGone().timeout(cardCheckTimeout, onTimeout: () => true);
+      if (gone) {
+        throw CardWriteGivenUp(dest.path);
+      }
+    }
+    return write;
+  }
 
   Future<T> _timed<T>(Future<T> request) => request.timeout(requestTimeout,
       onTimeout: () => throw ApiException(
@@ -104,8 +136,13 @@ class ApiClient {
   Future<DeviceInfo> getInfo() async =>
       DeviceInfo.fromJson(await _getJson('/api/device/info'));
 
-  Future<ChangeSet> getChanges() async =>
-      ChangeSet.fromJson(await _getJson('/api/device/changes'));
+  /// The player profiles whose playlist format this app writes: the server
+  /// sends a profile's format only to a client that names it, and the
+  /// standard `.m3u8` files to any other.
+  static const writablePlaylistProfiles = ['hidizs'];
+
+  Future<ChangeSet> getChanges() async => ChangeSet.fromJson(await _getJson(
+      '/api/device/changes?playlist_profiles=${writablePlaylistProfiles.join(',')}'));
 
   /// #239/#77: one page of this device's server-computed fingerprints,
   /// cursor-paginated on ascending track_id — walk with `after =
@@ -158,16 +195,36 @@ class ApiClient {
   /// holds — the same device_path() wire form [getChanges] speaks — and the
   /// server matches them against the library, marking matches 'downloaded'
   /// so they aren't re-fetched. See [setSourceOfTruth] for the ordering
-  /// this depends on.
-  Future<ManifestResult> postManifest(List<String> paths) async {
+  /// this depends on. [tagged] carries the tags of files among [paths]
+  /// ([SyncEngine.readManifestTags]); the server matches a file whose path
+  /// it doesn't know by them. Sent only when there are some.
+  Future<ManifestResult> postManifest(List<String> paths,
+      {List<Map<String, Object?>> tagged = const []}) async {
     final resp = await _timed(_http.post(_uri('/api/device/manifest'),
-        headers: _headers, body: jsonEncode({'paths': paths})));
+        headers: _headers, body: jsonEncode({'paths': paths, if (tagged.isNotEmpty) 'tagged': tagged})));
     if (resp.statusCode != 200) {
       throw ApiException('manifest — HTTP ${resp.statusCode}',
           statusCode: resp.statusCode);
     }
     return ManifestResult.fromJson(
         jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>);
+  }
+
+  /// Before downloading: the audio files on the card Trobar didn't put
+  /// there, with the tags read from them ([SyncEngine.readManifestTags]).
+  /// The server matches one that is a track this sync would download, so
+  /// that track isn't downloaded beside it, and keeps the file as the
+  /// person's own; nothing else changes. Returns how many it matched, or
+  /// null when the server is too old to know this request (404).
+  Future<int?> postHeld(List<String> paths, List<Map<String, Object?>> tagged) async {
+    final resp = await _timed(_http.post(_uri('/api/device/held'),
+        headers: _headers, body: jsonEncode({'paths': paths, 'tagged': tagged})));
+    if (resp.statusCode == 404) return null;
+    if (resp.statusCode != 200) {
+      throw ApiException('held — HTTP ${resp.statusCode}', statusCode: resp.statusCode);
+    }
+    final json = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+    return json['matched'] as int? ?? 0;
   }
 
   /// The playlists a person made on this device (see
@@ -199,8 +256,17 @@ class ApiClient {
   ///
   /// [cancelled] is asked between chunks: true stops the download with
   /// [SyncCancelled], so a stop doesn't wait for the end of a large file.
+  ///
+  /// [onWritten] is told the bytes of [dest] on disk, and the file's whole
+  /// size when the server said it, after every [flushEvery] bytes and at
+  /// the end. Each report waits for the bytes to be written, so it never
+  /// runs ahead of the card, and a fast server can't fill memory ahead of
+  /// a slow card.
   Future<int> downloadTrack(int trackId, File dest,
-      {int resumeFrom = 0, bool Function()? cancelled}) async {
+      {int resumeFrom = 0,
+      bool Function()? cancelled,
+      void Function(int written, int? size)? onWritten,
+      Future<bool> Function()? cardGone}) async {
     final req = http.Request('GET', _uri('/api/device/file/$trackId'));
     req.headers['Authorization'] = 'Bearer ${config.token}';
     if (resumeFrom > 0) req.headers['Range'] = 'bytes=$resumeFrom-';
@@ -212,8 +278,19 @@ class ApiClient {
           statusCode: resp.statusCode,
           retryAfter: seconds == null ? null : Duration(seconds: seconds));
     }
-    final sink =
-        dest.openWrite(mode: resumed ? FileMode.append : FileMode.write);
+    final sink = openSink(dest, resumed ? FileMode.append : FileMode.write);
+    // A write that fails (a card pulled out) fails `done` before close()
+    // is waited on; close() still throws it, but unlistened it is also
+    // reported as an uncaught error.
+    sink.done.ignore();
+    var written = resumed ? resumeFrom : 0;
+    final length = resp.contentLength;
+    final size = length == null ? null : written + length;
+    var unflushed = 0;
+    // A flush given up is still pending, and the sink stays bound to it:
+    // close() would then throw a StateError in place of the
+    // CardWriteGivenUp, and the sync would not read it as a card lost.
+    var givenUp = false;
     try {
       // A loop rather than pipe(): an error through pipe() closes the sink
       // itself, and the close() below then reports "File closed" instead of
@@ -224,12 +301,29 @@ class ApiClient {
               '${idleTimeout.inSeconds} s')))) {
         if (cancelled?.call() ?? false) throw SyncCancelled();
         sink.add(chunk);
+        unflushed += chunk.length;
+        if (unflushed >= flushEvery) {
+          try {
+            await _cardWrite(sink.flush(), dest, cardGone);
+          } on CardWriteGivenUp {
+            givenUp = true;
+            rethrow;
+          }
+          written += unflushed;
+          unflushed = 0;
+          onWritten?.call(written, size);
+        }
       }
     } finally {
-      await sink.close();
+      if (!givenUp) await _cardWrite(sink.close(), dest, cardGone);
     }
-    return dest.length();
+    final total = await dest.length();
+    onWritten?.call(total, size);
+    return total;
   }
+
+  /// How many bytes a download writes between two progress reports.
+  static const flushEvery = 1 << 20;
 
   /// bytesOnDevice = what actually landed on the card — the size of the file
   /// the server served (already-transcoded MP3 for a transcoding device).
@@ -251,9 +345,19 @@ class ApiClient {
   Future<void> reportSyncCompleted() =>
       _postJson('/api/device/sync-completed', {});
 
-  Future<void> reportStorage({int? freeBytes, int? totalBytes}) =>
-      _postJson('/api/device/storage',
-          {'free_bytes': freeBytes, 'total_bytes': totalBytes});
+  /// [foreignBytes] is the music on the card Trobar didn't put there
+  /// ([SyncEngine.foreignAudioBytes]). Left out when it couldn't be
+  /// measured: the server keeps "not measured" apart from 0.
+  /// [foundMarkers]: which of the server's profile markers are folders at
+  /// the top of the card; left out when the server named none.
+  Future<void> reportStorage(
+          {int? freeBytes, int? totalBytes, int? foreignBytes, List<String>? foundMarkers}) =>
+      _postJson('/api/device/storage', {
+        'free_bytes': freeBytes,
+        'total_bytes': totalBytes,
+        'foreign_bytes': ?foreignBytes,
+        'found_markers': ?foundMarkers,
+      });
 
   /// the artist picture for one artist folder, downscaled
   /// server-side when the device asked for 'small'. Null on 404 (no image
@@ -280,5 +384,17 @@ class ApiClient {
       _postJson('/api/device/missing-tracks',
           {'redownload': redownload, 'exclude': exclude});
 
+  /// Keep these tracks no longer on the server as this card's own files:
+  /// the server forgets them, so they are never synced or deleted again.
+  Future<void> keepGone(List<int> trackIds) =>
+      _postJson('/api/device/gone', {'keep': trackIds});
+
   void close() => _http.close();
+}
+
+/// A write to the card given up because the card stopped answering: a
+/// [FileSystemException], as any failed write to a card pulled out is.
+class CardWriteGivenUp extends FileSystemException {
+  const CardWriteGivenUp(String path)
+      : super('The card stopped answering during a write', path);
 }

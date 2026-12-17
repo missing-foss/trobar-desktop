@@ -3,7 +3,7 @@
 // #25: the "duel the bard" Connect Four dialog — a thin view over
 // connect_four.dart. Drop with a column click or keys 1-7; the bard replies.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import 'brand_notifier.dart';

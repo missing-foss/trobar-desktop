@@ -17,6 +17,10 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    # gen-l10n output. Flutter 3.50's template still names the SDK's deprecated
+    # Material and Cupertino localization delegates, and the file is rewritten on
+    # every build, so it is left to the generator.
+    - lib/l10n/gen/**
 include: package:flutter_lints/flutter.yaml
 
 linter:

@@ -7,6 +7,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'paired_card.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -62,7 +63,7 @@ extension<T> on Stream<T> {
 
 void main() {
   late Directory card;
-  setUp(() async => card = await Directory.systemTemp.createTemp('trobar-retry-'));
+  setUp(() async => card = await pairedCard('trobar-retry-'));
   tearDown(() => card.delete(recursive: true));
 
   Future<(SyncResult, List<Duration>)> run(ApiClient api,
@@ -118,10 +119,19 @@ void main() {
 
   test('a refusal is not tried again', () async {
     final ranges = <String?>[];
+    final (result, waits) = await run(_server([_status(403)], ranges));
+    expect(ranges, hasLength(1));
+    expect(waits, isEmpty);
+    expect(result.firstError, contains('HTTP 403'));
+  });
+
+  test('a 404 is no longer on the server: not tried again, and not an error', () async {
+    final ranges = <String?>[];
     final (result, waits) = await run(_server([_status(404)], ranges));
     expect(ranges, hasLength(1));
     expect(waits, isEmpty);
-    expect(result.firstError, contains('HTTP 404'));
+    expect(result.firstError, isNull);
+    expect(result.notFound.map((t) => t.trackId), [1]);
   });
 
   test('a dropped original resumes from what it wrote', () async {

@@ -30,6 +30,15 @@ if ! pkg-config --exists libnotify 2>/dev/null; then
   exit 1
 fi
 
+# window_manager's nativeapi compiles its window library at build time, with
+# clang (gcc is not used), against GTK 3, X11 and Xi. Fail early here too.
+if ! command -v clang >/dev/null 2>&1 || ! pkg-config --exists xi 2>/dev/null; then
+  echo "error: clang and libxi-dev are required to build (window_manager)." >&2
+  echo "  Debian/Ubuntu: sudo apt install clang libxi-dev" >&2
+  echo "  Fedora:        sudo dnf install clang libXi-devel" >&2
+  exit 1
+fi
+
 (cd "$HERE" && flutter build linux --release)
 
 STAGE="$(mktemp -d)"

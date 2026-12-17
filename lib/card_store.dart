@@ -34,6 +34,23 @@ const provenanceFileName = 'provenance.json';
 // being paired on one machine and later opened on another. Already
 // excluded from the orphan scan along with the rest of configDirName.
 const manifestPendingFileName = 'manifest_pending';
+// Files on this card that were kept after they left the server's library:
+// Trobar no longer syncs them, and its stray-file check must not offer
+// them for deletion either. Rides with the card, like the files.
+const keptFileName = 'kept.json';
+// Every file that was on this card when it was paired: the person's own,
+// put there before Trobar, which the stray-file check must never offer for
+// deletion. Rides with the card, like kept.json.
+const atPairingFileName = 'at_pairing.json';
+
+/// The playlist files Trobar wrote on this card in a player's own format,
+/// which carries no marker line: each path, relative to the card root, with
+/// the [contentStamp] of what was written. Trobar replaces or deletes such
+/// a file only while it still matches; one edited on the player is the
+/// person's from then on. While a file is being rewritten its entry holds
+/// both the old stamp and the new one, so a sync cut short between the two
+/// writes never leaves a file of Trobar's that the record doesn't vouch for.
+const writtenPlaylistsFileName = 'written_playlists.json';
 
 File configFileFor(Directory root) =>
     File(p.join(root.path, configDirName, configFileName));
@@ -46,6 +63,115 @@ File provenanceFileFor(Directory root) =>
 
 File manifestPendingFileFor(Directory root) =>
     File(p.join(root.path, configDirName, manifestPendingFileName));
+
+File keptFileFor(Directory root) => File(p.join(root.path, configDirName, keptFileName));
+
+File atPairingFileFor(Directory root) => File(p.join(root.path, configDirName, atPairingFileName));
+File writtenPlaylistsFileFor(Directory root) =>
+    File(p.join(root.path, configDirName, writtenPlaylistsFileName));
+
+/// A short stamp of [bytes]: their length and a 64-bit FNV-1a hash, in
+/// unsigned hex. It only tells whether a file is still exactly what Trobar
+/// wrote, not a secret, so no cryptographic hash is needed.
+String contentStamp(List<int> bytes) {
+  var hash = 0xcbf29ce484222325;
+  for (final b in bytes) {
+    hash ^= b;
+    hash = (hash * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
+  }
+  // A Dart int is signed 64-bit: read it as unsigned before printing.
+  return '${bytes.length}:${BigInt.from(hash).toUnsigned(64).toRadixString(16).padLeft(16, '0')}';
+}
+
+/// The card's written-playlists record ([writtenPlaylistsFileName]): empty
+/// when there is none, null when it can't be read, which the caller treats
+/// as empty: then no file is taken for Trobar's, so none is replaced or
+/// deleted on a guess.
+Future<Map<String, Set<String>>?> readWrittenPlaylists(Directory root) async {
+  final f = writtenPlaylistsFileFor(root);
+  try {
+    if (!await f.exists()) return {};
+    final json = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+    return {
+      for (final e in (json['files'] as Map<String, dynamic>? ?? {}).entries)
+        e.key: {for (final s in e.value as List) s as String}
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Replaces the record with [files]. One that couldn't be read is kept aside
+/// as written_playlists.json.unreadable first, never silently overwritten.
+Future<void> writeWrittenPlaylists(Directory root, Map<String, Set<String>> files) async {
+  final f = writtenPlaylistsFileFor(root);
+  if (await readWrittenPlaylists(root) == null) await f.rename('${f.path}.unreadable');
+  if (files.isEmpty) {
+    if (await f.exists()) await f.delete();
+    return;
+  }
+  await f.parent.create(recursive: true);
+  final sorted = {
+    for (final e in files.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
+      e.key: e.value.toList()
+  };
+  // Written beside it and renamed over it, as the tag cache is: a save cut
+  // short leaves the previous record whole. A torn record would read as
+  // unreadable, and take none of Trobar's files for its own.
+  final tmp = File('${f.path}.tmp');
+  await tmp.writeAsString('${jsonEncode({'files': sorted})}\n', flush: true);
+  await tmp.rename(f.path);
+}
+
+/// The paths kept on this card after their files left the server, relative
+/// to the card root: empty when there are none, null when the list is there
+/// but can't be read (a caller then assumes nothing). Never throws.
+Future<Set<String>?> readKept(Directory root) async {
+  final f = keptFileFor(root);
+  try {
+    if (!await f.exists()) return {};
+    final json = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+    return {for (final e in json['paths'] as List? ?? []) e as String};
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Adds [paths] to the card's kept list. One that can't be read is kept
+/// aside as kept.json.unreadable, never silently overwritten.
+Future<void> addKept(Directory root, Iterable<String> paths) async {
+  final f = keptFileFor(root);
+  final had = await readKept(root);
+  if (had == null) await f.rename('${f.path}.unreadable');
+  final all = {...?had, ...paths}.toList()..sort();
+  await f.parent.create(recursive: true);
+  await f.writeAsString('${jsonEncode({'paths': all})}\n', flush: true);
+}
+
+/// The paths that were on this card when it was paired, relative to the
+/// card root: empty when there were none, null when the list is there but
+/// can't be read (a caller then assumes nothing). Never throws.
+Future<Set<String>?> readAtPairing(Directory root) async {
+  final f = atPairingFileFor(root);
+  try {
+    if (!await f.exists()) return {};
+    final json = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+    return {for (final e in json['paths'] as List? ?? []) e as String};
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Adds [paths] to the card's at-pairing list. One that can't be read is
+/// kept aside as at_pairing.json.unreadable, never silently overwritten.
+Future<void> addAtPairing(Directory root, Iterable<String> paths) async {
+  final f = atPairingFileFor(root);
+  final had = await readAtPairing(root);
+  if (had == null) await f.rename('${f.path}.unreadable');
+  final all = {...?had, ...paths}.toList()..sort();
+  await f.parent.create(recursive: true);
+  await f.writeAsString('${jsonEncode({'paths': all})}\n', flush: true);
+}
 
 /// #84: set at pairing — see [manifestPendingFileName] for why this lives
 /// on the card. A no-op body; presence alone is the signal.
@@ -251,6 +377,41 @@ Future<List<(Directory, DeviceConfig)>> discoverCards(
     }
   }
   return found;
+}
+
+/// Every paired card: the mounted volumes, then the remembered local
+/// [folders], each real folder once ([oncePerRealFolder]).
+Future<List<(Directory, DeviceConfig)>> discoverAllCards(
+  List<String> folders, {
+  Future<List<(Directory, DeviceConfig)>> Function()? volumes,
+}) async {
+  final removable = await (volumes ?? discoverCards)();
+  final local = await discoverLocalFolders(folders);
+  return oncePerRealFolder([...removable, ...local]);
+}
+
+/// [cards] with each folder once: entries whose paths resolve to the same
+/// real folder are one card, as when `/media` is a link to `/run/media`. The
+/// first found is kept. A path that can't be resolved, or doesn't answer
+/// within [timeout], counts as itself.
+Future<List<(Directory, DeviceConfig)>> oncePerRealFolder(
+  List<(Directory, DeviceConfig)> cards, {
+  Duration timeout = scanPathTimeout,
+  Future<String> Function(Directory)? resolve,
+}) async {
+  final real = resolve ?? (Directory d) => d.resolveSymbolicLinks();
+  final keys = await Future.wait(cards.map((c) async {
+    try {
+      return await real(c.$1).timeout(timeout);
+    } catch (_) {
+      return c.$1.path;
+    }
+  }));
+  final seen = <String>{};
+  return [
+    for (var i = 0; i < cards.length; i++)
+      if (seen.add(keys[i])) cards[i],
+  ];
 }
 
 /// #66: a manually-picked local folder is never under one of
@@ -462,4 +623,34 @@ Future<({int free, int total})?> volumeSpace(Directory root) async {
   final free = int.tryParse(cols[3]);
   if (total == null || free == null) return null;
   return (free: free * 1024, total: total * 1024);
+}
+
+const tagCacheFileName = 'tags.json';
+
+File tagCacheFileFor(Directory root) => File(p.join(root.path, configDirName, tagCacheFileName));
+
+/// The tags read from the card's own files, keyed by path, each with the
+/// size and modification time it was read at, so a file is read again only
+/// once it changes. An entry with no `artist` is a file whose tags couldn't
+/// be read. Empty when there is no cache or it can't be read: a cache only
+/// saves reading, it never decides anything.
+Future<Map<String, Map<String, Object?>>> readTagCache(Directory root) async {
+  try {
+    final json = jsonDecode(await tagCacheFileFor(root).readAsString()) as Map<String, dynamic>;
+    return {
+      for (final e in (json['files'] as Map<String, dynamic>).entries) e.key: (e.value as Map).cast<String, Object?>()
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
+/// Replaces the tag cache, written beside it first and renamed over it, so
+/// a write cut short leaves the old cache, not half a new one.
+Future<void> writeTagCache(Directory root, Map<String, Map<String, Object?>> files) async {
+  final f = tagCacheFileFor(root);
+  await f.parent.create(recursive: true);
+  final tmp = File('${f.path}.tmp');
+  await tmp.writeAsString('${jsonEncode({'files': files})}\n', flush: true);
+  await tmp.rename(f.path);
 }

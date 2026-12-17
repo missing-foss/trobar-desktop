@@ -7,6 +7,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'paired_card.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -39,12 +40,14 @@ ApiClient _server(Map<int, List<int>> files, List<int> requested,
 Future<({int free, int total})?> Function(Directory) _free(int free) =>
     (_) async => (free: free, total: free * 10);
 
-TrackChange _track(int id, {int? size, bool transcode = false}) =>
+TrackChange _track(int id,
+        {int? size, bool transcode = false, int? estimated}) =>
     TrackChange(
         trackId: id,
         relativePath: 'A/B/0$id - T.flac',
         size: size,
-        transcode: transcode);
+        transcode: transcode,
+        estimatedSize: estimated);
 
 // "No space left on device", as the platform reports it.
 FileSystemException _noSpace() => FileSystemException('write failed', 'x',
@@ -52,15 +55,61 @@ FileSystemException _noSpace() => FileSystemException('write failed', 'x',
 
 void main() {
   late Directory card;
-  setUp(() async => card = await Directory.systemTemp.createTemp('trobar-space-'));
+  setUp(() async => card = await pairedCard('trobar-space-'));
   tearDown(() => card.delete(recursive: true));
 
-  test('downloads that cannot fit are not started, and say how short it is',
+  test('when not everything fits, what fits is downloaded in order and the rest is said',
       () async {
     final requested = <int>[];
     final engine = SyncEngine(
-        _server({1: [1], 2: [2]}, requested), card,
+        _server({1: [1], 2: [2], 3: [3], 4: [4]}, requested), card,
         space: _free(1000));
+
+    // 600 fits; 700 then doesn't (400 left); 300 does; 200 doesn't (100 left).
+    final result = await engine.run(ChangeSet(
+      toDownload: [
+        _track(1, size: 600),
+        _track(2, size: 700),
+        _track(3, size: 300),
+        _track(4, size: 200),
+      ],
+      toDelete: const [],
+      downloaded: const [],
+    ));
+
+    expect(result.notEnoughSpace,
+        (needed: 1800, free: 1000, leftOut: 2, leftOutBytes: 900));
+    expect(requested, [1, 3]);
+    expect(result.downloadedCount, 2);
+  });
+
+  test('a track that exactly fills the room left is downloaded', () async {
+    final requested = <int>[];
+    final engine = SyncEngine(
+        _server({1: [1], 2: [2], 3: [3]}, requested), card,
+        space: _free(1000));
+
+    // 600, then 400 fills the room to the byte; 1 more doesn't fit.
+    final result = await engine.run(ChangeSet(
+      toDownload: [
+        _track(1, size: 600),
+        _track(2, size: 400),
+        _track(3, size: 1),
+      ],
+      toDelete: const [],
+      downloaded: const [],
+    ));
+
+    expect(result.notEnoughSpace,
+        (needed: 1001, free: 1000, leftOut: 1, leftOutBytes: 1));
+    expect(requested, [1, 2]);
+  });
+
+  test('nothing fits: nothing is tried, and every track is said', () async {
+    final requested = <int>[];
+    final engine = SyncEngine(
+        _server({1: [1], 2: [2]}, requested), card,
+        space: _free(100));
 
     final result = await engine.run(ChangeSet(
       toDownload: [_track(1, size: 800), _track(2, size: 700)],
@@ -68,9 +117,31 @@ void main() {
       downloaded: const [],
     ));
 
-    expect(result.notEnoughSpace, (needed: 1500, free: 1000));
+    expect(result.notEnoughSpace,
+        (needed: 1500, free: 100, leftOut: 2, leftOutBytes: 1500));
     expect(result.downloadedCount, 0);
     expect(requested, isEmpty);
+  });
+
+  test("a transcoded track counts at the server's estimate, not its source size",
+      () async {
+    final requested = <int>[];
+    final engine = SyncEngine(
+        _server({1: [1], 2: [2]}, requested), card,
+        space: _free(1000));
+
+    final result = await engine.run(ChangeSet(
+      toDownload: [
+        _track(1, size: 30000000, transcode: true, estimated: 600),
+        _track(2, size: 40000000, transcode: true, estimated: 600),
+      ],
+      toDelete: const [],
+      downloaded: const [],
+    ));
+
+    expect(result.notEnoughSpace,
+        (needed: 1200, free: 1000, leftOut: 1, leftOutBytes: 600));
+    expect(requested, [1]);
   });
 
   test('downloads that fit go ahead', () async {
@@ -89,7 +160,7 @@ void main() {
     expect(result.downloadedCount, 2);
   });
 
-  test('a transcoded track does not count: its final size is not known',
+  test('a transcoded track with no estimate (an older server) does not count',
       () async {
     // The FLAC sizes would never fit, but what lands is the server's MP3.
     final requested = <int>[];

@@ -7,11 +7,12 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:trobar_desktop/card_store.dart';
+import 'package:trobar_desktop/l10n/delegates.dart';
 import 'package:trobar_desktop/l10n/gen/app_localizations.dart';
 import 'package:trobar_desktop/main.dart';
 import 'package:trobar_desktop/models.dart';
@@ -26,7 +27,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: appLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: PairScreen(root: root),
     ));
@@ -77,7 +78,7 @@ void main() {
       return http.Response('{}', 500);
     });
     await tester.pumpWidget(MaterialApp(
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: appLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: PairScreen(root: root, client: client),
     ));
@@ -113,7 +114,7 @@ void main() {
     DeviceConfig? popped;
     await tester.pumpWidget(MaterialApp(
       locale: const Locale('fr'),
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: appLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Builder(
           builder: (context) => Scaffold(
@@ -147,22 +148,36 @@ void main() {
   });
 
   testWidgets('a pasted device config still pairs the card', (tester) async {
-    final l10n = await pump(tester);
+    tester.view.physicalSize = const Size(1000, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    DeviceConfig? popped;
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: appLocalizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Builder(
+          builder: (context) => Scaffold(
+              body: TextButton(
+                  onPressed: () async => popped = await Navigator.of(context)
+                      .push<DeviceConfig>(MaterialPageRoute(builder: (_) => PairScreen(root: root))),
+                  child: const Text('open')))),
+    ));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(find.byType(PairScreen)));
     await tester.enterText(
         find.byWidgetPredicate((w) => w is TextField && w.maxLines == 4),
         '{"server_url": "https://x", "token": "raw-token"}');
-    final button = find.widgetWithText(OutlinedButton, l10n.pairConfigButton);
-    // Writing the card is real file and process I/O, which the test's fake
-    // clock doesn't drive: run it on the real one and wait for the file.
-    final stored = await tester.runAsync(() async {
-      await tester.tap(button);
-      for (var i = 0; i < 50; i++) {
-        final config = await readConfig(root);
-        if (config != null) return config;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
-      return null;
-    });
-    expect(stored?.token, 'raw-token');
+    // Writing the card is real file I/O, which the test's fake clock doesn't
+    // drive. The screen pops only after its last write, so wait for the pop,
+    // not for the first file to appear: on Windows a write still open when
+    // the test ends blocks deleting the card's folder.
+    await tester.runAsync(() => tester.tap(find.widgetWithText(OutlinedButton, l10n.pairConfigButton)));
+    for (var i = 0; i < 500 && popped == null; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(popped?.token, 'raw-token');
+    expect((await tester.runAsync(() => readConfig(root)))?.token, 'raw-token');
   });
 }

@@ -8,12 +8,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'paired_card.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:trobar_desktop/app_prefs.dart';
 import 'package:trobar_desktop/card_store.dart';
+import 'package:trobar_desktop/l10n/delegates.dart';
 import 'package:trobar_desktop/l10n/gen/app_localizations.dart';
 import 'package:trobar_desktop/main.dart';
 import 'package:trobar_desktop/models.dart';
@@ -96,10 +98,39 @@ http.Client _slowChanges(Duration delay) => _ClosingClient(MockClient((req) asyn
       return http.Response('{}', 200);
     }));
 
+/// A server whose second /changes, asked again after the missing-tracks
+/// question or the held-files report, answers only after [delay]: a stop
+/// tapped meanwhile lands on that exit. [paths] records every request.
+/// [missing] gives the first answer a track the card lacks; otherwise a
+/// track to download, and /held matches one of the card's own files.
+http.Client _slowSecondChanges(List<String> paths,
+        {required bool missing, Duration delay = const Duration(milliseconds: 400)}) =>
+    MockClient((req) async {
+      final path = req.url.path;
+      paths.add(path);
+      if (path == '/api/device/info') return http.Response('{"name": "Card"}', 200);
+      if (path == '/api/device/changes') {
+        if (paths.where((p) => p == path).length > 1) await Future<void>.delayed(delay);
+        return http.Response(
+            jsonEncode({
+              'to_download': [
+                if (!missing) {'track_id': 1, 'relative_path': 'A/B/01 - T.flac', 'size': 1}
+              ],
+              'to_delete': [],
+              'downloaded': [
+                if (missing) {'track_id': 7, 'relative_path': 'A/B/07 - Gone.flac', 'size': 1}
+              ],
+            }),
+            200);
+      }
+      if (path == '/api/device/held') return http.Response('{"matched": 1}', 200);
+      return http.Response('{}', 200);
+    });
+
 void main() {
   late Directory root;
   setUp(() async {
-    root = Directory.systemTemp.createTempSync('trobar_stop');
+    root = pairedCardSync('trobar_stop');
     await AppPrefs.load(file: File('${root.path}/prefs.json'));
   });
   tearDown(() => root.deleteSync(recursive: true));
@@ -114,7 +145,7 @@ void main() {
     final client = server ?? _slowServer();
     await tester.runAsync(() async {
       await tester.pumpWidget(MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Builder(
             builder: (context) => Scaffold(
@@ -208,8 +239,43 @@ void main() {
     expect(find.byType(CardScreen), findsOneWidget);
     expect(find.text(l.syncStop), findsNothing); // not syncing any more
     expect(find.text(l.syncStopped(0)), findsOneWidget);
+    expect(find.text(l.syncInterrupted(0, 0)), findsOneWidget);
+    expect(find.text(l.syncSummary(0, 0)), findsNothing);
     await finish(tester);
   });
+
+  // The two later stop exits: after the missing-tracks question, and after
+  // the held-files report. Each asks for the changes again, slowly, and Stop
+  // is tapped meanwhile.
+  for (final missing in [true, false]) {
+    testWidgets(
+        'Stop while the changes are asked again after the '
+        '${missing ? 'missing-tracks question' : 'held-files report'} says Interrupted',
+        (tester) async {
+      final paths = <String>[];
+      if (missing) {
+        AppPrefs.instance.missingPolicy = 'redownload'; // no dialog to answer
+      } else {
+        await tester.runAsync(() => File('${root.path}/Mine/own.flac').create(recursive: true));
+      }
+      final l = await startSync(tester, server: _slowSecondChanges(paths, missing: missing));
+      await tester.tap(find.text(l.syncStop));
+      await tester.pump();
+      await realTime(tester, 600);
+      await settle(tester);
+
+      // The control: the changes were asked for a second time, after the
+      // step this test is about.
+      expect(paths.where((p) => p == '/api/device/changes'), hasLength(2));
+      expect(paths, contains(missing ? '/api/device/missing-tracks' : '/api/device/held'));
+      expect(paths.where((p) => p.startsWith('/api/device/file/')), isEmpty);
+      final outcome = await tester.runAsync(() => readSyncOutcome(root));
+      expect(outcome?.error, l.syncStopped(0));
+      expect(outcome?.interrupted, isTrue);
+      expect(find.text(l.syncInterrupted(0, 0)), findsOneWidget);
+      await finish(tester);
+    });
+  }
 
   testWidgets(
       'Stop and leave while /changes answers: no question, stopped, not '
@@ -233,6 +299,7 @@ void main() {
     expect(find.byType(CardScreen), findsNothing);
     final outcome = await tester.runAsync(() => readSyncOutcome(root));
     expect(outcome?.error, l.syncStopped(0));
+    expect(outcome?.interrupted, isTrue);
     await finish(tester);
   });
 }

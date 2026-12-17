@@ -4,7 +4,7 @@
 // star alone turns 90° every 2.4 s, eased (brand/BRAND.md §5), and holds still
 // when the platform asks for reduced motion. SyncingLogo adds tap-to-sync.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 

@@ -6,12 +6,14 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'paired_card.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:trobar_desktop/app_prefs.dart';
 import 'package:trobar_desktop/card_store.dart';
+import 'package:trobar_desktop/l10n/delegates.dart';
 import 'package:trobar_desktop/l10n/gen/app_localizations.dart';
 import 'package:trobar_desktop/main.dart';
 import 'package:trobar_desktop/models.dart';
@@ -21,7 +23,7 @@ const _config = DeviceConfig(serverUrl: 'http://srv', token: 't0k');
 void main() {
   late Directory root;
   setUp(() async {
-    root = Directory.systemTemp.createTempSync('trobar_home');
+    root = pairedCardSync('trobar_home');
     await AppPrefs.load(file: File('${root.path}/prefs.json'));
   });
   tearDown(() => root.deleteSync(recursive: true));
@@ -29,7 +31,7 @@ void main() {
   Future<AppLocalizations> pump(WidgetTester tester,
       Future<List<(Directory, DeviceConfig)>> Function() discover) async {
     await tester.pumpWidget(MaterialApp(
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: appLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: HomeScreen(discover: discover),
     ));
@@ -106,7 +108,7 @@ void main() {
     await tester.runAsync(() async {
       await tester.pumpWidget(MaterialApp(
         locale: const Locale('fr'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: CardScreen(
             root: root,

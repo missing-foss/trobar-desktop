@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -16,6 +17,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get openFolder => 'Open folder…';
+
+  @override
+  String get showSyncLogs => 'Show sync logs';
 
   @override
   String get pairTitle => 'Pair this folder';
@@ -112,14 +116,29 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get missingBody =>
-      'The server expected these files to be here. Re-download them, or leave them deleted (they will not be re-queued)?';
+  String missingBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'The server expected these files to be here. Re-download them, or leave them deleted (they will not be re-queued)?',
+      one: 'The server expected this file to be here. Re-download it, or leave it deleted (it will not be re-queued)?',
+    );
+    return '$_temp0';
+  }
 
   @override
   String get cancel => 'Cancel';
 
   @override
-  String get leaveDeleted => 'Leave deleted';
+  String leaveDeleted(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Leave them deleted',
+      one: 'Leave it deleted',
+    );
+    return '$_temp0';
+  }
 
   @override
   String get redownload => 'Re-download';
@@ -230,6 +249,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get save => 'Save';
+
+  @override
+  String syncInterrupted(int downloaded, int removed) {
+    return 'Interrupted: $downloaded downloaded, $removed removed';
+  }
 
   @override
   String syncSummary(int downloaded, int removed) {
@@ -352,6 +376,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String get notifySyncFailed => 'Sync failed';
 
   @override
+  String syncTrackOf(int current, int total) {
+    return 'Track $current of $total';
+  }
+
+  @override
+  String syncMBOf(String written, String size) {
+    return '$written of $size MB';
+  }
+
+  @override
+  String syncMBWritten(String written) {
+    return '$written MB written';
+  }
+
+  @override
+  String syncAllMBOf(String written, String size) {
+    return 'this sync: $written of $size MB';
+  }
+
+  @override
+  String syncAllMBWritten(String written) {
+    return 'this sync: $written MB';
+  }
+
+  @override
   String get syncStop => 'Stop sync';
 
   @override
@@ -388,13 +437,47 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String syncNotEnoughSpace(String needed, String free) {
-    return 'Not enough space on the card: these downloads need at least $needed GB, and $free GB is free. Nothing was downloaded; free some space, or lower what is selected for this device.';
+  String syncNotEnoughSpace(
+    String needed,
+    String free,
+    int count,
+    String size,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count tracks ($size GB) were left out',
+      one: '1 track ($size GB) was left out',
+    );
+    return 'Not enough space on the card for everything: these downloads need at least $needed GB, and $free GB was free. What fitted was downloaded; $_temp0. Free some space, or lower what is selected for this device.';
+  }
+
+  @override
+  String syncNothingFits(String needed, String free) {
+    return 'Not enough space on the card: these downloads need at least $needed GB, and $free GB was free. Nothing was downloaded; free some space, or lower what is selected for this device.';
+  }
+
+  @override
+  String get syncServerUnreachable =>
+      'Couldn\'t reach the server: check the connection, then sync again.';
+
+  @override
+  String syncServerFailed(int status) {
+    return 'The server failed (HTTP $status): try again later.';
   }
 
   @override
   String get syncCardFull =>
       'The card filled up during the sync. What fit is on it; free some space, or lower what is selected for this device, and sync again.';
+
+  @override
+  String get syncCardNotConnected =>
+      'The card isn\'t connected, or its Trobar pairing can\'t be read. Nothing was compared or changed. Plug it in and sync again.';
+
+  @override
+  String syncCardLost(int done, int total) {
+    return 'The card stopped answering during the sync, unplugged perhaps. Tracks copied: $done of $total. Plug it back in and sync again; the rest will be copied.';
+  }
 
   @override
   String get duelTitle => 'Duel the bard';
@@ -421,14 +504,42 @@ class AppLocalizationsEn extends AppLocalizations {
   String get duelHint => 'Click a column or press 1–7 to drop';
 
   @override
-  String syncPlaylists(int written, int read) {
+  String syncServerPlaylists(int sent, int written) {
+    String _temp0 = intl.Intl.pluralLogic(
+      sent,
+      locale: localeName,
+      other: '$sent playlists from the server',
+      one: '$sent playlist from the server',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      written,
+      locale: localeName,
+      other: '$written rewritten',
+      zero: 'none rewritten',
+    );
+    return '$_temp0, $_temp1';
+  }
+
+  @override
+  String syncPlaylistsRewritten(int written) {
     String _temp0 = intl.Intl.pluralLogic(
       written,
       locale: localeName,
-      other: '$written playlists written',
-      one: '$written playlist written',
+      other: '$written playlists rewritten',
+      one: '$written playlist rewritten',
     );
-    return '$_temp0 · $read of yours read';
+    return '$_temp0';
+  }
+
+  @override
+  String syncOwnPlaylistsRead(int read) {
+    String _temp0 = intl.Intl.pluralLogic(
+      read,
+      locale: localeName,
+      other: '$read of yours read',
+      one: '$read of yours read',
+    );
+    return '$_temp0';
   }
 
   @override
@@ -459,6 +570,23 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String keptAtPairing(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'This card already held $count files when it was paired: Trobar keeps them, and never offers them for deletion.',
+      one:
+          'This card already held $count file when it was paired: Trobar keeps it, and never offers it for deletion.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get atPairingUnreadable =>
+      'Deletions are paused on this card: its list of the files it held when it was paired can\'t be read. Trobar deletes nothing from the card until that list can be read again.';
+
+  @override
   String get decide => 'Decide';
 
   @override
@@ -484,6 +612,50 @@ class AppLocalizationsEn extends AppLocalizations {
       'Always keep files Trobar didn\'t put here, and stop asking';
 
   @override
+  String orphansConfirmTitle(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Delete $count files for good?',
+      one: 'Delete $count file for good?',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String orphansConfirmBody(String size, int audio) {
+    String _temp0 = intl.Intl.pluralLogic(
+      audio,
+      locale: localeName,
+      other: ', including $audio music files.',
+      one: ', including $audio music file.',
+      zero: '.',
+    );
+    return '$size in all$_temp0 Trobar has no copy of what it didn\'t put here: a deleted file can\'t be brought back.';
+  }
+
+  @override
+  String orphansConfirmDelete(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Delete $count files',
+      one: 'Delete $count file',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String sizeMegabytes(String n) {
+    return '$n MB';
+  }
+
+  @override
+  String sizeGigabytes(String n) {
+    return '$n GB';
+  }
+
+  @override
   String get settingsOrphanPolicy =>
       'When the card has files Trobar didn\'t put there';
 
@@ -492,4 +664,109 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsOrphanKeep => 'Always keep them';
+
+  @override
+  String goneTitle(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count tracks are no longer on the server',
+      one: '$count track is no longer on the server',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String goneBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Their files left the server\'s library. The copies on this card stay, and still play, until you choose.',
+      one: 'Its file left the server\'s library. The copy on this card stays, and still plays, until you choose.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String goneBodyNoCopy(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Trobar tried to download them, but their files left the server. This card has no copy of them.',
+      one: 'Trobar tried to download it, but its file left the server. This card has no copy of it.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String goneShowWhich(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Show which',
+      one: 'Show which',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get goneHideList => 'Hide the list';
+
+  @override
+  String get goneDecideLater => 'Decide later';
+
+  @override
+  String get goneKeep => 'Keep on this card';
+
+  @override
+  String get goneDelete => 'Delete from this card';
+
+  @override
+  String goneForget(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Forget them',
+      one: 'Forget it',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String goneDeleteTitle(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Delete $count tracks from this card?',
+      one: 'Delete $count track from this card?',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String goneDeleteBody(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'They\'re no longer on the server, so Trobar can\'t download them again.',
+      one: 'It\'s no longer on the server, so Trobar can\'t download it again.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get goneDeleteConfirm => 'Delete';
+
+  @override
+  String goneUndecided(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count tracks on this card are no longer on the server. An automatic sync leaves that for you to decide.',
+      one:
+          '$count track on this card is no longer on the server. An automatic sync leaves that for you to decide.',
+    );
+    return '$_temp0';
+  }
 }

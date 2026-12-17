@@ -60,6 +60,7 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 # --- First-party translations, generated output, locks, and misc config -----
 # ARB is JSON (no comments); l10n/gen is generated from those ARB files;
 # pubspec.lock / .metadata / .gitignore carry no header. All first-party.
+# test/fixtures/tags holds short sine tones encoded for the tag reader's tests.
 [[annotations]]
 path = [
   "lib/l10n/app_en.arb",
@@ -70,6 +71,7 @@ path = [
   ".metadata",
   "**/.gitignore",
   "packaging/org.missing_foss.trobar_desktop.desktop",
+  "test/fixtures/tags/*",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 missing-foss"

@@ -4,10 +4,11 @@
 // theme, with no colour of its own, where it goes, and the note under it
 // saying what the money pays for.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:trobar_desktop/about_screen.dart';
+import 'package:trobar_desktop/l10n/delegates.dart';
 import 'package:trobar_desktop/l10n/gen/app_localizations.dart';
 
 void main() {
@@ -24,7 +25,7 @@ void main() {
       {void Function(Uri)? openUrl}) async {
     await tester.pumpWidget(MaterialApp(
       locale: locale,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: appLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: AboutScreen(openUrl: openUrl),
     ));

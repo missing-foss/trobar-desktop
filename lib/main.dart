@@ -10,15 +10,14 @@ import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show LicenseRegistry, LicenseEntryWithLineBreaks;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, rootBundle;
-import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:http/http.dart' as http;
 import 'package:local_notifier/local_notifier.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
-import 'package:window_manager/window_manager.dart';
 
+import 'l10n/delegates.dart';
 import 'l10n/gen/app_localizations.dart';
 
 import 'about_screen.dart';
@@ -35,7 +34,9 @@ import 'orphans_dialog.dart';
 import 'provenance.dart';
 import 'settings_screen.dart';
 import 'sync_engine.dart';
+import 'sync_log.dart';
 import 'formats.dart';
+import 'gone_dialog.dart';
 import 'sync_messages.dart';
 import 'syncing_logo.dart';
 import 'thanks_card.dart';
@@ -53,8 +54,8 @@ Future<void> main() async {
     yield LicenseEntryWithLineBreaks(
         const ['Trobar desktop'], await rootBundle.loadString('LICENSE'));
   });
-  // #24: window focus queries + local notifications. Local only, no telemetry.
-  await windowManager.ensureInitialized();
+  // Local notifications. Local only, no telemetry. The window focus
+  // query in notify.dart needs no set-up of its own.
   // requireCreate (the default, made explicit): on Windows a toast needs an
   // AppUserModelID, which local_notifier supplies by creating a Start-menu
   // shortcut here — so toasts show from the packaged build. No-op on Linux;
@@ -91,7 +92,12 @@ ThemeData brandThemeData(BrandTheme brand, Brightness brightness) {
 Color brandInk(BuildContext context) => Theme.of(context).colorScheme.onSurface;
 
 class TrobarApp extends StatelessWidget {
-  const TrobarApp({super.key});
+  const TrobarApp({super.key, this.home});
+
+  /// The first screen; null is the real one. A test passes its own so it can
+  /// pump this MaterialApp without the card discovery and volume polling that
+  /// HomeScreen starts.
+  final Widget? home;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<BrandTheme>(
@@ -101,19 +107,14 @@ class TrobarApp extends StatelessWidget {
           builder: (context, locale, _) => MaterialApp(
             title: 'Trobar',
             locale: locale, // null = follow the system locale (#17)
-            localizationsDelegates: const [
-              AppLocalizations.delegate,
-              GlobalMaterialLocalizations.delegate,
-              GlobalWidgetsLocalizations.delegate,
-              GlobalCupertinoLocalizations.delegate,
-            ],
+            localizationsDelegates: appLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             theme: brandThemeData(brand, Brightness.light),
             darkTheme: brandThemeData(brand, Brightness.dark),
             // Follow the OS light/dark setting (#19), except for the dark-only
             // brand themes (Nuèch, Contraste).
             themeMode: brand.darkOnly ? ThemeMode.dark : ThemeMode.system,
-            home: const HomeScreen(volumeEvents: platformVolumeEvents),
+            home: home ?? const HomeScreen(volumeEvents: platformVolumeEvents),
           ),
         ),
       );
@@ -255,10 +256,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// its pairing file just isn't in the result, no error surfaced here.
   Future<List<(Directory, DeviceConfig)>> _discoverAll() async {
     if (widget.discover != null) return widget.discover!();
-    final removable = await discoverCards();
-    final local =
-        await discoverLocalFolders(AppPrefs.instance.localFolders);
-    return [...removable, ...local];
+    return discoverAllCards(AppPrefs.instance.localFolders);
   }
 
   /// Probes only paths not already cached (see `_kinds`' own doc comment).
@@ -416,6 +414,23 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// The sync logs' folder, made first so it opens even before any sync.
+  Future<void> _showSyncLogs() async {
+    final dir = AppPrefs.instance.logsDir;
+    try {
+      await dir.create(recursive: true);
+    } catch (_) {
+      // opened anyway: the file manager says what's wrong
+    }
+    final url = Uri.directory(dir.path);
+    final open = widget.openUrl;
+    if (open != null) {
+      open(url);
+    } else {
+      launchUrl(url);
+    }
+  }
+
   void _openCard(Directory root, DeviceConfig config, {bool autoSync = false}) {
     Navigator.of(context)
         .push(MaterialPageRoute(
@@ -496,6 +511,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       icon: const Icon(Icons.folder_open),
                       label: Text(AppLocalizations.of(context).openFolder)),
                 ]),
+                const SizedBox(height: 8),
+                TextButton.icon(
+                    onPressed: _showSyncLogs,
+                    icon: const Icon(Icons.description_outlined),
+                    label: Text(AppLocalizations.of(context).showSyncLogs)),
               ],
             ),
           ),
@@ -729,6 +749,48 @@ class _PairScreenState extends State<PairScreen> {
   }
 }
 
+/// The note on a newly paired card that already held files.
+const keptAtPairingKey = Key('kept-at-pairing');
+const atPairingUnreadableKey = Key('at-pairing-unreadable');
+
+/// The list of tracks the missing-tracks question names.
+const missingListKey = ValueKey('missing_list');
+
+const syncFileBarKey = ValueKey('sync_file_bar');
+
+String _mb(int bytes) => (bytes / 1e6).round().toString();
+
+/// What a running sync shows: which track of how many, a bar for the track
+/// being written, and the megabytes written of the track and of the sync.
+List<Widget> syncProgressLines(BuildContext context, SyncProgress p) {
+  final l = AppLocalizations.of(context);
+  final small = Theme.of(context).textTheme.labelSmall;
+  final size = p.fileSize;
+  final all = p.bytesTotal;
+  return [
+    Text(l.syncTrackOf(p.current, p.total), style: small),
+    Text(p.currentPath,
+        maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
+    const SizedBox(height: 4),
+    LinearProgressIndicator(
+        key: syncFileBarKey,
+        value: size == null || size == 0
+            ? null
+            : (p.fileWritten / size).clamp(0.0, 1.0)),
+    const SizedBox(height: 4),
+    Text(
+        [
+          size == null
+              ? l.syncMBWritten(_mb(p.fileWritten))
+              : l.syncMBOf(_mb(p.fileWritten), _mb(size)),
+          all == null
+              ? l.syncAllMBWritten(_mb(p.bytesWritten))
+              : l.syncAllMBOf(_mb(p.bytesWritten), _mb(all)),
+        ].join(' · '),
+        style: small),
+  ];
+}
+
 class CardScreen extends StatefulWidget {
   final Directory root;
   final DeviceConfig config;
@@ -744,6 +806,10 @@ class CardScreen extends StatefulWidget {
   /// its own to see where it would go.
   final void Function(Uri url)? openUrl;
 
+  /// How the card's space is measured: the system's by default. A test
+  /// passes its own.
+  final Future<({int free, int total})?> Function(Directory) space;
+
   const CardScreen({
     super.key,
     required this.root,
@@ -751,6 +817,7 @@ class CardScreen extends StatefulWidget {
     this.autoSync = false,
     this.client,
     this.openUrl,
+    this.space = volumeSpace,
   });
 
   @override
@@ -772,9 +839,24 @@ class _CardScreenState extends State<CardScreen> {
   // Tracks an unattended sync found missing and, with policy "ask", left
   // undecided: said in a banner until a manual sync decides. 0: none.
   int _missingUndecided = 0;
+  // Tracks no longer on the server an unattended sync left undecided.
+  int _goneUndecided = 0;
+  // Files that were on the card when it was paired, counted when that list
+  // is first recorded: said for the rest of this session, which includes
+  // the first sync, so the person knows Trobar keeps them. 0: none.
+  int _keptAtPairing = 0;
+  // The card's list of files it held at pairing is there but can't be read
+  // (a write cut short): a sync deletes nothing from the card until it can
+  // be, and the screen says so. Read from the card at each load.
+  bool _atPairingUnreadable = false;
   // Transient, in-session only: a failure to reach the server *now* (e.g. the
   // initial device-info load). Distinct from a persisted sync error.
   String? _error;
+  // What Copy error copies for [_error], masked; null when [_error] is all.
+  String? _errorDetail;
+
+  /// What an error shown or copied here must not hold, as in the sync log.
+  List<String> get _hide => syncLogHide(_config, widget.root);
   // The server refused this card's token: offer to pair it again.
   bool _revoked = false;
   // Asked to stop the running sync (the Stop button, or leaving the screen).
@@ -824,11 +906,20 @@ class _CardScreenState extends State<CardScreen> {
   Future<void> _recoverIfPending() async {
     if (!await manifestPending(widget.root)) return;
     try {
-      final engine = SyncEngine(_api, widget.root);
+      final engine = SyncEngine(_api, widget.root, space: widget.space);
+      // What's on the card now was the person's before Trobar wrote
+      // anything: never offered for deletion later. Recorded once, so a
+      // manifest retried after a failed upload doesn't add what a sync
+      // has downloaded since.
+      if (!await atPairingFileFor(widget.root).exists()) {
+        await engine.recordAtPairing();
+        final kept = (await readAtPairing(widget.root))?.length ?? 0;
+        if (mounted && kept > 0) setState(() => _keptAtPairing = kept);
+      }
       final held = await engine.collectManifestPaths();
       if (held.isNotEmpty) {
         await _api.setSourceOfTruth('device');
-        await _api.postManifest(held);
+        await _api.postManifest(held, tagged: await engine.readManifestTags(held));
       }
       await clearManifestPending(widget.root);
     } catch (e) {
@@ -837,7 +928,10 @@ class _CardScreenState extends State<CardScreen> {
       if (!mounted) return;
       final l = AppLocalizations.of(context);
       setState(() {
-        _error ??= l.recoveryFailed(errorText(e, l));
+        if (_error == null) {
+          _error = l.recoveryFailed(errorText(e, l, _hide));
+          _errorDetail = errorDetail(e, _hide);
+        }
         _revoked = _revoked || isRevoked(e);
       });
     }
@@ -856,6 +950,7 @@ class _CardScreenState extends State<CardScreen> {
       _config = saved;
       _api = ApiClient(_config, httpClient: widget.client);
       _error = null;
+      _errorDetail = null;
       _revoked = false;
     });
     _load();
@@ -891,9 +986,38 @@ class _CardScreenState extends State<CardScreen> {
     // server is unreachable.
     final outcome = await readSyncOutcome(widget.root);
     if (mounted) setState(() => _outcome = outcome);
+    await _readAtPairingState();
+    await _loadInfo(alsoSpace: true);
+  }
+
+  /// The card-local half of a reload: the last-sync outcome and the free
+  /// space, read from the card itself, so they show even when the server is
+  /// unreachable. Kept apart from [_loadInfo] so a sync can finish it before
+  /// it reports itself done (on Windows a file still open on the card blocks
+  /// anyone removing the card's folder) without waiting on the server.
+  Future<void> _loadCard({bool outcome = true}) async {
+    if (outcome) {
+      final read = await readSyncOutcome(widget.root);
+      if (mounted) setState(() => _outcome = read);
+    }
+    final space = await widget.space(widget.root); // null when it can't tell
+    if (mounted) setState(() => _space = space);
+    await _readAtPairingState();
+  }
+
+  /// Whether the card's at-pairing list can be read, for the note that
+  /// deletions are held while it can't.
+  Future<void> _readAtPairingState() async {
+    final unreadable = await readAtPairing(widget.root) == null;
+    if (mounted) setState(() => _atPairingUnreadable = unreadable);
+  }
+
+  /// The server half of a reload ([alsoSpace]: the free space too, read
+  /// after the server answers, as a full reload always has).
+  Future<void> _loadInfo({bool alsoSpace = false}) async {
     try {
       final info = await _api.getInfo();
-      final space = await volumeSpace(widget.root);
+      final space = alsoSpace ? await widget.space(widget.root) : _space;
       if (!mounted) return;
       setState(() {
         _info = info;
@@ -903,12 +1027,14 @@ class _CardScreenState extends State<CardScreen> {
         if (_revoked) {
           _revoked = false;
           _error = null;
+          _errorDetail = null;
         }
       });
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = errorText(e, AppLocalizations.of(context));
+          _error = errorText(e, AppLocalizations.of(context), _hide);
+          _errorDetail = errorDetail(e, _hide);
           _revoked = isRevoked(e);
         });
       }
@@ -925,6 +1051,7 @@ class _CardScreenState extends State<CardScreen> {
       _syncing = true;
       _stopRequested = false;
       _error = null;
+      _errorDetail = null;
     });
     _syncDone = Completer<void>();
     // Fresh device info per sync — the web UI can change the artist-image
@@ -935,19 +1062,44 @@ class _CardScreenState extends State<CardScreen> {
     } catch (_) {
       // keep the last known info
     }
+    // What this sync does, for a person to read afterwards. Never the
+    // token, the server's address or where the card sits on this computer.
+    final hide = _hide;
+    final log = await SyncLog.start(AppPrefs.instance.logsDir, hide: hide);
+    log?.line('start', unattended ? 'automatic' : 'asked for');
     final engine =
-        SyncEngine(_api, widget.root, artistImages: _info?.artistImages);
+        SyncEngine(_api, widget.root,
+            artistImages: _info?.artistImages,
+            profileMarkers: _info?.profileMarkers ?? const [],
+            space: widget.space,
+            log: log);
     SyncResult? result;
     String? syncError;
+    // What Copy error copies for it: the error in full, masked.
+    String? syncDetail;
     var cancelled = false;
+    // Stopped, or the card went away: the status line says so rather than
+    // "Synced".
+    var interrupted = false;
+    // Every stop before the downloads ends here, so none can forget the flag.
+    void stoppedHere() {
+      syncError = l.syncStopped(0);
+      interrupted = true;
+    }
+    var promptDeleted = 0;
     try {
+      // Before the server is asked anything: an absent card must not be
+      // compared, and nothing the server answers can be acted on.
+      await engine.requireCard();
       var changes = await _api.getChanges();
+      log?.line('changes', '${changes.toDownload.length} to download, ${changes.toDelete.length} to delete, '
+          '${changes.playlists.length} playlist(s) from the server');
       // A stop asked for while the server was answering ends the sync
       // here, before anything is asked or downloaded. A request already
       // under way is waited out, not aborted: at most one, within its
       // timeout.
       if (_stopRequested) {
-        syncError = l.syncStopped(0);
+        stoppedHere();
         return;
       }
 
@@ -966,11 +1118,17 @@ class _CardScreenState extends State<CardScreen> {
             unattended && policy == 'ask' ? missing.length : 0);
       }
       if (missing.isNotEmpty && mounted && !(unattended && policy == 'ask')) {
+        log?.line(policy == 'ask' ? 'asked' : 'decided by the setting',
+            '${missing.length} track(s) missing from the card');
+        for (final t in missing) {
+          log?.track('missing', t);
+        }
         final bool? redownload = policy == 'redownload'
             ? true
             : policy == 'exclude'
                 ? false
-                : await _askMissing(missing.length);
+                : await _askMissing(missing);
+        log?.line('answer', switch (redownload) { true => 'download them again', false => 'leave them deleted', null => 'cancel' });
         if (redownload == null) {
           cancelled = true;
           return; // cancelled — record nothing
@@ -981,20 +1139,40 @@ class _CardScreenState extends State<CardScreen> {
         );
         changes = await _api.getChanges();
         if (_stopRequested) {
-          syncError = l.syncStopped(0);
+          stoppedHere();
+          return;
+        }
+      }
+
+      // Music the person put on the card by hand that is a track this sync
+      // would download: the server takes the file for it instead.
+      if (await engine.reportHeld(changes)) {
+        log?.line('the card already holds some of the tracks: changes read again');
+        changes = await _api.getChanges();
+        if (_stopRequested) {
+          stoppedHere();
           return;
         }
       }
 
       result = await engine.run(changes,
           onProgress: (pr) {
-            if (mounted) setState(() => _progress = pr);
+            if (mounted) {
+              setState(() {
+                _progress = pr;
+                // The bar above follows the card as the downloads fill it.
+                if (pr.space != null) _space = pr.space;
+              });
+            }
           },
           isCancelled: () => _stopRequested);
-      syncError = syncErrorText(result, l);
+      syncError = syncErrorText(result, l, hide);
+      syncDetail = syncErrorDetail(result, hide);
+      interrupted = result.cancelled || result.cardLost;
 
       // A stopped sync stops here: nothing more is sent, nothing is asked.
-      if (!result.cancelled) {
+      // So does one whose card went away: there's nothing left to read.
+      if (!result.cancelled && !result.cardLost) {
         // #77/#80: best-effort — a provenance hiccup must never fail the
         // sync itself, matching how writeSyncOutcome below treats a
         // read-only/removed card.
@@ -1002,6 +1180,16 @@ class _CardScreenState extends State<CardScreen> {
           await syncProvenance(_api, widget.root);
         } catch (_) {
           // try again next sync
+        }
+
+        // Tracks no longer on the server: asked during a manual sync, left
+        // for the person after an automatic one, like the missing tracks.
+        final gone = await engine.splitGone(changes, result.notFound);
+        final goneCount = gone.held.length + gone.noCopy.length;
+        if (mounted) setState(() => _goneUndecided = unattended ? goneCount : 0);
+        if (goneCount > 0) log?.line(unattended ? 'left for later' : 'asked', '$goneCount track(s) no longer on the server');
+        if (goneCount > 0 && !unattended && mounted) {
+          promptDeleted += await _decideGone(engine, gone.held, gone.noCopy, log);
         }
 
         // leftovers no track claims (e.g. old-extension files
@@ -1014,33 +1202,60 @@ class _CardScreenState extends State<CardScreen> {
             ? const <String>[]
             : await engine.findOrphans(changes);
         if (orphans.isNotEmpty && mounted) {
+          log?.line('asked', '${orphans.length} file(s) on the card no track claims');
           final choice = await showDialog<OrphansChoice>(
               context: context, builder: (_) => OrphansDialog(orphans: orphans));
-          if (choice != null && choice.delete.isNotEmpty) {
-            await engine.deleteOrphans(choice.delete);
+          log?.line('answer', choice == null ? 'decide later'
+              : '${choice.delete.length} to delete${choice.alwaysKeep ? ', always keep them' : ''}');
+          if (choice != null && choice.delete.isNotEmpty && mounted &&
+              await confirmOrphansDelete(context, engine, choice.delete)) {
+            final n = await engine.deleteOrphans(choice.delete);
+            log?.line('deleted', '$n file(s) no track claims');
+            promptDeleted += n;
           }
           if (choice != null && choice.alwaysKeep) {
             AppPrefs.instance.orphanPolicy = 'keep';
             await AppPrefs.instance.save();
           }
         }
+
+        // The storage report went before these questions: the files they
+        // deleted freed space it doesn't count.
+        if (promptDeleted > 0) await engine.reportStorage(changes);
       }
     } catch (e) {
+      log?.error('sync', e);
       // A refused token also refuses the reload in `finally` below, which
       // is what raises the offer to pair again.
-      syncError = errorText(e, l);
+      syncError = errorText(e, l, hide);
+      syncDetail = errorDetail(e, hide);
+      // Whatever ended it, a sync that stopped on an error didn't finish:
+      // « Interrompue », with the error under it, never « Synchronisé ».
+      interrupted = true;
     } finally {
+      await log?.close(cancelled
+          ? 'cancelled before anything was done'
+          : result == null
+              ? (syncError == l.syncStopped(0) ? 'stopped' : 'failed')
+              : '${result.downloadedCount} downloaded, ${result.deletedCount + promptDeleted} deleted, '
+                  '${result.playlistCount} of ${result.serverPlaylistCount} playlist(s) rewritten'
+                  '${result.cardLost ? ', the card went away' : result.cancelled ? ', stopped' : ''}'
+                  '${result.firstError != null ? ', with errors' : ''}');
       // Persist the outcome onto the card (#20) so it survives reopen — skipped
       // if the user cancelled before anything ran.
       if (!cancelled) {
         final outcome = SyncOutcome(
           syncedAt: DateTime.now(),
           downloaded: result?.downloadedCount ?? 0,
-          deleted: result?.deletedCount ?? 0,
+          // What the questions deleted counts too, files as tracks do.
+          deleted: (result?.deletedCount ?? 0) + promptDeleted,
           playlists: result?.playlistCount ?? 0,
+          serverPlaylists: result?.serverPlaylistCount ?? 0,
           devicePlaylists: result?.devicePlaylistCount ?? 0,
           unknownEntries: result?.deviceUnknownEntries ?? 0,
           error: syncError,
+          errorDetail: syncError == null ? null : syncDetail,
+          interrupted: interrupted,
         );
         try {
           await writeSyncOutcome(widget.root, outcome);
@@ -1055,18 +1270,25 @@ class _CardScreenState extends State<CardScreen> {
         // focused — but only when something actually happened, so an unattended
         // interval sync (#23) that finds nothing doesn't ping every time.
         if (outcome.error != null) {
-          notifyIfUnfocused(l.notifySyncFailed, outcome.error!);
+          // A card pulled out is said even to someone looking at the window:
+          // they may be looking at the player instead.
+          notifyIfUnfocused(l.notifySyncFailed, outcome.error!, evenIfFocused: result?.cardLost ?? false);
         } else {
           final body = syncCompleteBody(outcome, l);
           if (body != null) notifyIfUnfocused(l.notifySyncComplete, body);
         }
       }
+      // The card-local reload finishes before the sync counts as done, so
+      // nothing still has a file open on the card once it says it's idle.
+      // The outcome just recorded stays shown: read back from a card that
+      // was pulled out, it would be none, and the error with it.
+      if (mounted) await _loadCard(outcome: cancelled);
       if (mounted) {
         setState(() {
           _syncing = false;
           _progress = null;
         });
-        _load();
+        _loadInfo();
       }
       _syncDone?.complete();
     }
@@ -1122,20 +1344,83 @@ class _CardScreenState extends State<CardScreen> {
     if (mounted) Navigator.of(context).pop();
   }
 
+  /// The choice about tracks no longer on the server. Keep: the server
+  /// forgets the copies and the card remembers them as its own, so the
+  /// stray-file check never offers them; Delete (asked again first): the
+  /// copies go and the server is told; the ones with no copy are forgotten
+  /// either way, or with Forget them. Decide later changes nothing.
+  /// How many copies it deleted from the card.
+  Future<int> _decideGone(SyncEngine engine, List<TrackChange> held, List<TrackChange> noCopy, [SyncLog? log]) async {
+    final choice = await showDialog<GoneChoice>(
+        context: context,
+        builder: (_) => GoneDialog(
+            held: [for (final t in held) t.relativePath],
+            noCopy: [for (final t in noCopy) t.relativePath]));
+    log?.line('answer', switch (choice) {
+      GoneChoice.keep => 'keep them',
+      GoneChoice.delete => 'delete them',
+      GoneChoice.forget => 'forget them',
+      null => 'decide later',
+    });
+    if (choice == null || !mounted) return 0;
+    // The card may have gone while the question sat open: then nothing is
+    // recorded on it or told to the server, and the next sync asks again.
+    if (!await engine.cardPresent() || !mounted) return 0;
+    var deleted = 0;
+    switch (choice) {
+      case GoneChoice.keep:
+        await _api.keepGone([for (final t in held) t.trackId]);
+        await addKept(widget.root, [for (final t in held) t.relativePath]);
+      case GoneChoice.delete:
+        if (!await confirmGoneDelete(context, held.length)) return 0;
+        for (final t in await engine.deleteGoneCopies(held)) {
+          await _api.ack(t.trackId, 'removed');
+          log?.track('deleted', t);
+          deleted++;
+        }
+      case GoneChoice.forget:
+        break;
+    }
+    if (noCopy.isNotEmpty) await _api.resolveMissing(exclude: [for (final t in noCopy) t.trackId]);
+    return deleted;
+  }
+
   /// true = re-download, false = leave deleted, null = cancel.
-  Future<bool?> _askMissing(int count) => showDialog<bool>(
+  /// Asks about [missing], naming each track by its place on the card.
+  Future<bool?> _askMissing(List<TrackChange> missing) => showDialog<bool>(
         context: context,
         builder: (context) {
           final l = AppLocalizations.of(context);
+          final count = missing.length;
           return AlertDialog(
             title: Text(l.missingTitle(count)),
-            content: Text(l.missingBody),
+            content: SizedBox(
+              width: 480,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(l.missingBody(count)),
+                  const SizedBox(height: 12),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 200),
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        [for (final t in missing) t.relativePath].join('\n'),
+                        key: missingListKey,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             actions: [
               TextButton(
                   onPressed: () => Navigator.pop(context), child: Text(l.cancel)),
               TextButton(
                   onPressed: () => Navigator.pop(context, false),
-                  child: Text(l.leaveDeleted)),
+                  child: Text(l.leaveDeleted(count))),
               FilledButton(
                   onPressed: () => Navigator.pop(context, true),
                   child: Text(l.redownload)),
@@ -1217,6 +1502,37 @@ class _CardScreenState extends State<CardScreen> {
                       style: Theme.of(context).textTheme.labelSmall),
                   const SizedBox(height: 16),
                 ],
+                // Deletions held: the list that keeps the person's own files
+                // safe can't be read.
+                if (_atPairingUnreadable) ...[
+                  Card(
+                    key: atPairingUnreadableKey,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Icon(Icons.warning_amber_outlined, color: Theme.of(context).colorScheme.error),
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(l.atPairingUnreadable)),
+                      ]),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                // A newly paired card that already held files: Trobar keeps them.
+                if (_keptAtPairing > 0) ...[
+                  Card(
+                    key: keptAtPairingKey,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Icon(Icons.info_outline, color: Theme.of(context).colorScheme.primary),
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(l.keptAtPairing(_keptAtPairing))),
+                      ]),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 // What an unattended sync left for the person to decide.
                 if (_missingUndecided > 0 && !_syncing) ...[
                   Card(
@@ -1230,6 +1546,29 @@ class _CardScreenState extends State<CardScreen> {
                                   color: Theme.of(context).colorScheme.primary),
                               const SizedBox(width: 12),
                               Expanded(child: Text(l.missingUndecided(_missingUndecided))),
+                            ]),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(onPressed: _sync, child: Text(l.decide)),
+                            ),
+                          ]),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                // Tracks no longer on the server an unattended sync left undecided.
+                if (_goneUndecided > 0 && !_syncing) ...[
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              Icon(Icons.help_outline,
+                                  color: Theme.of(context).colorScheme.primary),
+                              const SizedBox(width: 12),
+                              Expanded(child: Text(l.goneUndecided(_goneUndecided))),
                             ]),
                             Align(
                               alignment: Alignment.centerRight,
@@ -1256,12 +1595,7 @@ class _CardScreenState extends State<CardScreen> {
                             color: Theme.of(context).colorScheme.error)),
                   const SizedBox(height: 16),
                 ],
-                if (_syncing && _progress != null)
-                  Text(
-                      '${_progress!.done}/${_progress!.total}  ${_progress!.currentPath}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall),
+                if (_syncing && _progress != null) ...syncProgressLines(context, _progress!),
                 if (_syncing)
                   TextButton.icon(
                       icon: const Icon(Icons.stop_circle_outlined, size: 16),
@@ -1272,7 +1606,10 @@ class _CardScreenState extends State<CardScreen> {
                 // Persisted last-sync outcome (#20): summary + timestamp, both
                 // read from the card so they survive reopening it.
                 if (outcome != null && !_syncing) ...[
-                  Text(l.syncSummary(outcome.downloaded, outcome.deleted),
+                  Text(
+                      outcome.interrupted
+                          ? l.syncInterrupted(outcome.downloaded, outcome.deleted)
+                          : l.syncSummary(outcome.downloaded, outcome.deleted),
                       textAlign: TextAlign.center),
                   // desktop#25: whether the playlists made on the card were
                   // understood, and where the entries that weren't went.
@@ -1303,13 +1640,16 @@ class _CardScreenState extends State<CardScreen> {
                     padding: const EdgeInsets.only(top: 8),
                     child: Row(children: [
                       Expanded(
-                          child: Text(outcome!.error!,
+                          // Masked again: an outcome written before the
+                          // error was worded holds it as thrown.
+                          child: Text(maskForScreen(outcome!.error!, _hide),
                               style: TextStyle(
                                   color: Theme.of(context).colorScheme.error))),
                       IconButton(
                           tooltip: l.copyError,
                           icon: const Icon(Icons.copy, size: 16),
-                          onPressed: () => _copyError(outcome.error!)),
+                          onPressed: () => _copyError(
+                              maskAddresses(outcome.errorDetail ?? outcome.error!, _hide))),
                       IconButton(
                           tooltip: l.clearError,
                           icon: const Icon(Icons.close, size: 16),
@@ -1325,8 +1665,15 @@ class _CardScreenState extends State<CardScreen> {
                             style: TextStyle(
                                 color: Theme.of(context).colorScheme.error))),
                     IconButton(
+                        tooltip: l.copyError,
+                        icon: const Icon(Icons.copy, size: 16),
+                        onPressed: () => _copyError(_errorDetail ?? _error!)),
+                    IconButton(
                         icon: const Icon(Icons.close, size: 16),
-                        onPressed: () => setState(() => _error = null)),
+                        onPressed: () => setState(() {
+                              _error = null;
+                              _errorDetail = null;
+                            })),
                   ]),
                 if (_revoked)
                   Align(

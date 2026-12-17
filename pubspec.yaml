@@ -6,16 +6,20 @@ name: trobar_desktop
 description: "Trobar desktop sync client — syncs library selections onto SD cards and local folders for network-less DAPs."
 publish_to: 'none'
 
-version: 0.12.0+13
+version: 0.13.0+14
 
 environment:
-  sdk: ^3.9.2
+  sdk: ^3.14.0
 
 dependencies:
   flutter:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  # Flutter 3.50 moved the Material and Cupertino libraries out of the SDK
+  # into these two packages; package:flutter/material.dart is deprecated.
+  material_ui: ^1.11.1
+  cupertino_ui: ^1.1.7
   intl: any
   http: ^1.2.0
   file_selector: ^1.0.3
@@ -25,7 +29,7 @@ dependencies:
   # #24: native completion notification when the window is unfocused. Local
   # only — nothing phoned home (the app's no-telemetry stance).
   local_notifier: ^0.1.6
-  window_manager: ^0.5.2
+  window_manager: ^0.7.1
   flutter_svg: ^2.3.0
 
 dev_dependencies:

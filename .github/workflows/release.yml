@@ -206,6 +206,14 @@ jobs:
           if [ -z "$app" ]; then echo "no .app found in Release/" >&2; exit 1; fi
           ditto -c -k --keepParent "$app" "$out"
           echo "ASSET=$out" >> "$GITHUB_ENV"
+      - name: Focus check (window_manager, as notify.dart uses it)
+        # macOS is checked here, at release time: no Mac and no macOS VM are
+        # available to test on before merging. A probe build (it replaces the
+        # app in build/, after the zip above is made) is put in front, then
+        # Finder is; the window must read as focused, then as not focused. A
+        # failure fails this job, so no macOS archive is uploaded, and the
+        # release job, which needs it, makes no draft.
+        run: packaging/macos-focus-check.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-zip
@@ -220,12 +228,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install the Linux desktop build deps
         # libnotify-dev is the one package-linux.sh checks for itself
-        # (local_notifier links it); the rest are Flutter's standard Linux
-        # toolchain. Explicit rather than trusting the runner image, so an
-        # image update cannot silently change what this build links.
+        # (local_notifier links it); libxi-dev is for the window library that
+        # window_manager's nativeapi compiles at build time, with clang, against
+        # GTK 3, X11 and Xi; the rest are Flutter's standard Linux toolchain.
+        # Explicit rather than trusting the runner image, so an image update
+        # cannot silently change what this build links.
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy clang cmake ninja-build pkg-config libgtk-3-dev libnotify-dev
+          sudo apt-get install -qy clang cmake ninja-build pkg-config libgtk-3-dev libxi-dev libnotify-dev
       - name: Read the pinned toolchain
         id: tools
         run: |
@@ -255,11 +265,64 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The tag's own CHANGELOG.md, for the notes. Before the download:
+      # checkout cleans the directory the archives land in.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - name: Release notes from CHANGELOG.md
+        # The draft's notes are this version's CHANGELOG.md section, written
+        # and reviewed in the version-bump pull request, then the fixed line(s)
+        # below. A missing or empty section stops the job before any draft
+        # exists. Its own step, so it can be run alone to see the body.
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          UNSIGNED_LINE: "The Windows and macOS builds are not signed, so Windows SmartScreen and macOS Gatekeeper warn the first time you open them."
+          SUPPORT_LINE: "If Trobar is useful to you, you can support its development on Ko-fi: https://ko-fi.com/missingfoss"
+        run: |
+          version="${TAG#v}"
+          notes="$RUNNER_TEMP/release-notes.md"
+          # The lines after "## [X.Y.Z]" (a date after it optional), up to the
+          # next "## ", without the blank lines at either end.
+          awk -v h="## [$version]" '
+              index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) == " ") { inside = 1; next }
+              inside && /^## / { exit }
+              inside { print }' CHANGELOG.md \
+            | sed -e '/./,$!d' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$notes"
+          # A relative link (docs/..., README.md#...) would resolve against the
+          # release page; point it at the file as it is at this tag.
+          sed -i -E "s#\]\(([^)#:][^):]*)\)#](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/\1)#g" "$notes"
+          if ! grep -q '^- ' "$notes"; then
+            echo "::error::CHANGELOG.md has no '## [$version]' section with an entry -- no draft without release notes"
+            exit 1
+          fi
+          printf '\n%s\n' "$UNSIGNED_LINE" >> "$notes"
+          printf '\n%s\n' "$SUPPORT_LINE" >> "$notes"
+          echo "--- release notes for $TAG ---"
+          cat "$notes"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           # No pattern: every artifact this run produced (the two zips and the
           # tarball) lands flat in the working directory.
           merge-multiple: true
+      - name: SBOMs and SHA256SUMS, from this tag's lockfile
+        # One SBOM per archive, named for it, and a SHA256SUMS listing the
+        # archives and SBOMs (releases.md, The SBOM). All three archives are
+        # built from this tag's pubspec.lock, so each SBOM is the same list.
+        # Trivy is a sha256-pinned download, the version CI runs; dev/sbom.py
+        # fails closed, and so does this step, so no draft lacks its SBOMs.
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          v=0.77.0
+          sha=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          curl -fsSL -o "$RUNNER_TEMP/trivy.tgz" "https://github.com/aquasecurity/trivy/releases/download/v${v}/trivy_${v}_Linux-64bit.tar.gz"
+          echo "${sha}  $RUNNER_TEMP/trivy.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tgz" -C "$RUNNER_TEMP" trivy
+          python3 dev/sbom.py . "${TAG#v}" ./*.zip ./*.tar.gz --trivy "$RUNNER_TEMP/trivy"
+          sha256sum -- *.zip *.tar.gz *.cdx.json > SHA256SUMS
+          cat SHA256SUMS
       - name: Create or reuse the draft release, upload assets
         # The release is created as a draft and stays one: publishing is a
         # human step. A re-run uploads into the existing draft (--clobber
@@ -278,9 +341,9 @@ jobs:
             echo "draft release $TAG exists; uploading into it"
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "$TAG" --draft --generate-notes
+              --title "$TAG" --draft --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
-          gh release upload "$TAG" ./*.zip ./*.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" ./*.zip ./*.tar.gz ./*.cdx.json SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
           cat >> "$GITHUB_STEP_SUMMARY" <<SUMMARY
           ### $TAG: draft release with archives attached
 

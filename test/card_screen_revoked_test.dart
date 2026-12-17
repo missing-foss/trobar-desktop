@@ -6,12 +6,14 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'paired_card.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:trobar_desktop/app_prefs.dart';
 import 'package:trobar_desktop/card_store.dart';
+import 'package:trobar_desktop/l10n/delegates.dart';
 import 'package:trobar_desktop/l10n/gen/app_localizations.dart';
 import 'package:trobar_desktop/main.dart';
 import 'package:trobar_desktop/models.dart';
@@ -21,11 +23,25 @@ const _config = DeviceConfig(serverUrl: 'http://srv', token: 't0k');
 void main() {
   late Directory root;
   setUp(() async {
-    root = Directory.systemTemp.createTempSync('trobar_revoked');
+    root = pairedCardSync('trobar_revoked');
     // The card screen reads the auto-sync interval on open; defaults (off).
     await AppPrefs.load(file: File('${root.path}/prefs.json'));
   });
   tearDown(() => root.deleteSync(recursive: true));
+
+  /// Real time for the card's I/O, then a frame, until [done] (about 10 s at
+  /// most). A fixed wait would end the test while a sync still writes to the
+  /// card on a slower machine, and on Windows that blocks deleting it.
+  Future<void> pumpUntil(WidgetTester tester, bool Function() done, String what) async {
+    for (var i = 0; i < 500; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+      if (done()) return;
+    }
+    fail('still waiting after about 10 s for $what');
+  }
+
+  bool syncIdle() => find.byIcon(Icons.sync).evaluate().isNotEmpty;
 
   Future<AppLocalizations> pump(WidgetTester tester, int status,
       {bool infoOk = false, bool infoOkOnce = false}) async {
@@ -35,7 +51,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.runAsync(() async {
       await tester.pumpWidget(MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: CardScreen(
             root: root,
@@ -56,6 +72,7 @@ void main() {
   testWidgets('a refused token reads as such and offers to pair again',
       (tester) async {
     final l = await pump(tester, 401);
+    await pumpUntil(tester, () => find.text(l.pairingRevoked).evaluate().isNotEmpty, 'the refusal');
     expect(find.text(l.pairingRevoked), findsOneWidget);
     expect(find.widgetWithText(TextButton, l.pairAgain), findsOneWidget);
     expect(find.textContaining('HTTP 401'), findsNothing);
@@ -63,12 +80,14 @@ void main() {
 
   testWidgets('403 is a refused token too', (tester) async {
     final l = await pump(tester, 403);
+    await pumpUntil(tester, () => find.text(l.pairingRevoked).evaluate().isNotEmpty, 'the refusal');
     expect(find.text(l.pairingRevoked), findsOneWidget);
   });
 
   testWidgets('a server error is shown as it is, with no pairing offer',
       (tester) async {
     final l = await pump(tester, 500);
+    await pumpUntil(tester, () => find.textContaining('HTTP 500').evaluate().isNotEmpty, 'the server error');
     expect(find.textContaining('HTTP 500'), findsOneWidget);
     expect(find.widgetWithText(TextButton, l.pairAgain), findsNothing);
   });
@@ -81,9 +100,12 @@ void main() {
       await markManifestPending(root);
     });
     final l = await pump(tester, 500, infoOk: true);
+    final failed = find.textContaining(l.recoveryFailed('').split('(').first.trim());
+    // The card walk and the request take real time: wait for the line
+    // rather than a fixed delay, which a slow machine outlasts.
+    await pumpUntil(tester, () => failed.evaluate().isNotEmpty, 'the recovery failure');
 
-    expect(find.textContaining(l.recoveryFailed('').split('(').first.trim()),
-        findsOneWidget);
+    expect(failed, findsOneWidget);
     // Still pending, so the next open tries again.
     expect(await tester.runAsync(() => manifestPending(root)), isTrue);
   });
@@ -95,6 +117,8 @@ void main() {
       await markManifestPending(root);
     });
     final l = await pump(tester, 401, infoOk: true);
+    await pumpUntil(tester, () => find.textContaining(l.pairingRevoked).evaluate().isNotEmpty,
+        'the refused recovery');
 
     expect(find.textContaining(l.pairingRevoked), findsOneWidget);
     expect(find.widgetWithText(TextButton, l.pairAgain), findsOneWidget);
@@ -107,11 +131,11 @@ void main() {
     final l = await pump(tester, 401, infoOkOnce: true);
     expect(find.text(l.pairingRevoked), findsNothing); // the control
 
-    await tester.runAsync(() async {
-      await tester.tap(find.byIcon(Icons.sync));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-    });
-    await tester.pump();
+    await tester.runAsync(() async => tester.tap(find.byIcon(Icons.sync)));
+    await pumpUntil(
+        tester,
+        () => syncIdle() && find.widgetWithText(TextButton, l.pairAgain).evaluate().isNotEmpty,
+        'the refused sync and its offer');
 
     // Said by the sync's outcome and by the reload after it, which is
     // refused too: both in words, one offer.
@@ -123,6 +147,7 @@ void main() {
   testWidgets('the offer opens the pairing screen for this card',
       (tester) async {
     final l = await pump(tester, 401);
+    await pumpUntil(tester, () => find.widgetWithText(TextButton, l.pairAgain).evaluate().isNotEmpty, 'the offer');
     await tester.tap(find.widgetWithText(TextButton, l.pairAgain));
     await tester.pumpAndSettle();
     final pair = tester.widget<PairScreen>(find.byType(PairScreen));
@@ -152,7 +177,7 @@ void main() {
     });
     await tester.runAsync(() async {
       await tester.pumpWidget(MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: CardScreen(root: root, config: _config, client: client),
       ));
@@ -194,6 +219,7 @@ void main() {
     });
     final l = await pump(tester, 500);
 
+    await pumpUntil(tester, () => find.textContaining('HTTP 500').evaluate().isNotEmpty, 'the server error');
     expect(find.textContaining('HTTP 500'), findsOneWidget);
     expect(find.textContaining(l.recoveryFailed('').split('(').first.trim()),
         findsNothing);
@@ -209,7 +235,7 @@ void main() {
         : http.Response('{"name": "Card"}', 200));
     await tester.runAsync(() async {
       await tester.pumpWidget(MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: CardScreen(root: root, config: _config, client: client),
       ));

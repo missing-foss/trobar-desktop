@@ -3,6 +3,7 @@
   "noCardDetected": "No paired card detected.",
   "rescan": "Rescan",
   "openFolder": "Open folder…",
+  "showSyncLogs": "Show sync logs",
   "pairTitle": "Pair this folder",
   "pairInstructions": "In the web app, get a pairing code for this device (for one that already exists: Devices → Re-pair in app), then enter the server URL and the 8-character code below. The pairing is stored on the card itself, so any computer running Trobar can sync it.",
   "pairInvalidConfig": "Not a valid device config (expected server_url with token or enroll_code).",
@@ -74,9 +75,11 @@
       }
     }
   },
-  "missingBody": "The server expected these files to be here. Re-download them, or leave them deleted (they will not be re-queued)?",
+  "missingBody": "{count, plural, one{The server expected this file to be here. Re-download it, or leave it deleted (it will not be re-queued)?} other{The server expected these files to be here. Re-download them, or leave them deleted (they will not be re-queued)?}}",
+  "@missingBody": {"placeholders": {"count": {"type": "int"}}},
   "cancel": "Cancel",
-  "leaveDeleted": "Leave deleted",
+  "leaveDeleted": "{count, plural, one{Leave it deleted} other{Leave them deleted}}",
+  "@leaveDeleted": {"placeholders": {"count": {"type": "int"}}},
   "redownload": "Re-download",
   "orphansTitle": "{count, plural, one{{count} file on this card is not managed by Trobar} other{{count} files on this card are not managed by Trobar}}",
   "@orphansTitle": {
@@ -121,6 +124,17 @@
   "showThirdParty": "Show licenses",
   "close": "Close",
   "save": "Save",
+  "syncInterrupted": "Interrupted: {downloaded} downloaded, {removed} removed",
+  "@syncInterrupted": {
+    "placeholders": {
+      "downloaded": {
+        "type": "int"
+      },
+      "removed": {
+        "type": "int"
+      }
+    }
+  },
   "syncSummary": "Synced: {downloaded} downloaded, {removed} removed",
   "@syncSummary": {
     "placeholders": {
@@ -222,6 +236,55 @@
   },
   "notifySyncComplete": "Sync complete",
   "notifySyncFailed": "Sync failed",
+  "syncTrackOf": "Track {current} of {total}",
+  "@syncTrackOf": {
+    "placeholders": {
+      "current": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "syncMBOf": "{written} of {size} MB",
+  "@syncMBOf": {
+    "placeholders": {
+      "written": {
+        "type": "String"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "syncMBWritten": "{written} MB written",
+  "@syncMBWritten": {
+    "placeholders": {
+      "written": {
+        "type": "String"
+      }
+    }
+  },
+  "syncAllMBOf": "this sync: {written} of {size} MB",
+  "@syncAllMBOf": {
+    "placeholders": {
+      "written": {
+        "type": "String"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "syncAllMBWritten": "this sync: {written} MB",
+  "@syncAllMBWritten": {
+    "placeholders": {
+      "written": {
+        "type": "String"
+      }
+    }
+  },
   "syncStop": "Stop sync",
   "syncStopping": "Stopping…",
   "syncStopped": "Sync stopped: {downloaded} downloaded before it stopped. The rest comes with the next sync.",
@@ -246,8 +309,25 @@
       }
     }
   },
-  "syncNotEnoughSpace": "Not enough space on the card: these downloads need at least {needed} GB, and {free} GB is free. Nothing was downloaded; free some space, or lower what is selected for this device.",
+  "syncNotEnoughSpace": "Not enough space on the card for everything: these downloads need at least {needed} GB, and {free} GB was free. What fitted was downloaded; {count, plural, =1{1 track ({size} GB) was left out} other{{count} tracks ({size} GB) were left out}}. Free some space, or lower what is selected for this device.",
   "@syncNotEnoughSpace": {
+    "placeholders": {
+      "needed": {
+        "type": "String"
+      },
+      "free": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "syncNothingFits": "Not enough space on the card: these downloads need at least {needed} GB, and {free} GB was free. Nothing was downloaded; free some space, or lower what is selected for this device.",
+  "@syncNothingFits": {
     "placeholders": {
       "needed": {
         "type": "String"
@@ -257,7 +337,22 @@
       }
     }
   },
+  "syncServerUnreachable": "Couldn't reach the server: check the connection, then sync again.",
+  "syncServerFailed": "The server failed (HTTP {status}): try again later.",
+  "@syncServerFailed": {
+    "placeholders": {
+      "status": {"type": "int"}
+    }
+  },
   "syncCardFull": "The card filled up during the sync. What fit is on it; free some space, or lower what is selected for this device, and sync again.",
+  "syncCardNotConnected": "The card isn't connected, or its Trobar pairing can't be read. Nothing was compared or changed. Plug it in and sync again.",
+  "syncCardLost": "The card stopped answering during the sync, unplugged perhaps. Tracks copied: {done} of {total}. Plug it back in and sync again; the rest will be copied.",
+  "@syncCardLost": {
+    "placeholders": {
+      "done": {"type": "int"},
+      "total": {"type": "int"}
+    }
+  },
   "duelTitle": "Duel the bard",
   "duelYourTurn": "Your turn",
   "duelBardThinking": "The bard is thinking…",
@@ -266,12 +361,28 @@
   "duelDraw": "A draw!",
   "duelPlayAgain": "Play again",
   "duelHint": "Click a column or press 1–7 to drop",
-  "syncPlaylists": "{written, plural, one{{written} playlist written} other{{written} playlists written}} · {read} of yours read",
-  "@syncPlaylists": {
+  "syncServerPlaylists": "{sent, plural, one{{sent} playlist from the server} other{{sent} playlists from the server}}, {written, plural, =0{none rewritten} other{{written} rewritten}}",
+  "@syncServerPlaylists": {
+    "placeholders": {
+      "sent": {
+        "type": "int"
+      },
+      "written": {
+        "type": "int"
+      }
+    }
+  },
+  "syncPlaylistsRewritten": "{written, plural, one{{written} playlist rewritten} other{{written} playlists rewritten}}",
+  "@syncPlaylistsRewritten": {
     "placeholders": {
       "written": {
         "type": "int"
-      },
+      }
+    }
+  },
+  "syncOwnPlaylistsRead": "{read, plural, one{{read} of yours read} other{{read} of yours read}}",
+  "@syncOwnPlaylistsRead": {
+    "placeholders": {
       "read": {
         "type": "int"
       }
@@ -297,6 +408,15 @@
       }
     }
   },
+  "keptAtPairing": "{count, plural, one{This card already held {count} file when it was paired: Trobar keeps it, and never offers it for deletion.} other{This card already held {count} files when it was paired: Trobar keeps them, and never offers them for deletion.}}",
+  "@keptAtPairing": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "atPairingUnreadable": "Deletions are paused on this card: its list of the files it held when it was paired can't be read. Trobar deletes nothing from the card until that list can be read again.",
   "decide": "Decide",
   "orphansIntro": "Usually leftovers from a format change, but files you copied here yourself show up too. Tick the ones to delete; the rest stay.",
   "orphansSelectAll": "Select all",
@@ -309,7 +429,38 @@
     }
   },
   "orphansAlwaysKeep": "Always keep files Trobar didn't put here, and stop asking",
+  "orphansConfirmTitle": "{count, plural, one{Delete {count} file for good?} other{Delete {count} files for good?}}",
+  "@orphansConfirmTitle": {"placeholders": {"count": {"type": "int"}}},
+  "orphansConfirmBody": "{size} in all{audio, plural, =0{.} one{, including {audio} music file.} other{, including {audio} music files.}} Trobar has no copy of what it didn't put here: a deleted file can't be brought back.",
+  "@orphansConfirmBody": {"placeholders": {"size": {"type": "String"}, "audio": {"type": "int"}}},
+  "orphansConfirmDelete": "{count, plural, one{Delete {count} file} other{Delete {count} files}}",
+  "@orphansConfirmDelete": {"placeholders": {"count": {"type": "int"}}},
+  "sizeMegabytes": "{n} MB",
+  "@sizeMegabytes": {"placeholders": {"n": {"type": "String"}}},
+  "sizeGigabytes": "{n} GB",
+  "@sizeGigabytes": {"placeholders": {"n": {"type": "String"}}},
   "settingsOrphanPolicy": "When the card has files Trobar didn't put there",
   "settingsOrphanAsk": "Ask each time",
-  "settingsOrphanKeep": "Always keep them"
+  "settingsOrphanKeep": "Always keep them",
+  "goneTitle": "{count, plural, one{{count} track is no longer on the server} other{{count} tracks are no longer on the server}}",
+  "@goneTitle": {"placeholders": {"count": {"type": "int"}}},
+  "goneBody": "{count, plural, one{Its file left the server's library. The copy on this card stays, and still plays, until you choose.} other{Their files left the server's library. The copies on this card stay, and still play, until you choose.}}",
+  "@goneBody": {"placeholders": {"count": {"type": "int"}}},
+  "goneBodyNoCopy": "{count, plural, one{Trobar tried to download it, but its file left the server. This card has no copy of it.} other{Trobar tried to download them, but their files left the server. This card has no copy of them.}}",
+  "@goneBodyNoCopy": {"placeholders": {"count": {"type": "int"}}},
+  "goneShowWhich": "{count, plural, one{Show which} other{Show which}}",
+  "@goneShowWhich": {"placeholders": {"count": {"type": "int"}}},
+  "goneHideList": "Hide the list",
+  "goneDecideLater": "Decide later",
+  "goneKeep": "Keep on this card",
+  "goneDelete": "Delete from this card",
+  "goneForget": "{count, plural, one{Forget it} other{Forget them}}",
+  "@goneForget": {"placeholders": {"count": {"type": "int"}}},
+  "goneDeleteTitle": "{count, plural, one{Delete {count} track from this card?} other{Delete {count} tracks from this card?}}",
+  "@goneDeleteTitle": {"placeholders": {"count": {"type": "int"}}},
+  "goneDeleteBody": "{count, plural, one{It's no longer on the server, so Trobar can't download it again.} other{They're no longer on the server, so Trobar can't download them again.}}",
+  "@goneDeleteBody": {"placeholders": {"count": {"type": "int"}}},
+  "goneDeleteConfirm": "Delete",
+  "goneUndecided": "{count, plural, one{{count} track on this card is no longer on the server. An automatic sync leaves that for you to decide.} other{{count} tracks on this card are no longer on the server. An automatic sync leaves that for you to decide.}}",
+  "@goneUndecided": {"placeholders": {"count": {"type": "int"}}}
 }

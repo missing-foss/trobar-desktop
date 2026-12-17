@@ -26,10 +26,12 @@ class SyncOutcome {
   final int downloaded;
   final int deleted;
 
-  /// Playlists the sync wrote from the server, playlists made on the card
-  /// that the server read, and those playlists' entries it matched to no
-  /// track. 0 in an outcome written before these were kept.
+  /// The server's playlists the sync rewrote because they changed, how
+  /// many the server sent, playlists made on the card that the server read,
+  /// and those playlists' entries it matched to no track. 0 in an outcome
+  /// written before these were kept.
   final int playlists;
+  final int serverPlaylists;
   final int devicePlaylists;
   final int unknownEntries;
 
@@ -37,14 +39,26 @@ class SyncOutcome {
   /// and survives a reopen; null once cleared or on a clean sync.
   final String? error;
 
+  /// What Copy error copies: [error]'s full message, masked as in the sync
+  /// log. Null when [error] is all there is (a full card, say), and in an
+  /// outcome written before it was kept.
+  final String? errorDetail;
+
+  /// The sync was stopped, or the card stopped answering: the counts are
+  /// what it did before that, and the status line says "Interrupted".
+  final bool interrupted;
+
   const SyncOutcome({
     required this.syncedAt,
     this.downloaded = 0,
     this.deleted = 0,
     this.playlists = 0,
+    this.serverPlaylists = 0,
     this.devicePlaylists = 0,
     this.unknownEntries = 0,
     this.error,
+    this.errorDetail,
+    this.interrupted = false,
   });
 
   /// Same outcome with the error dropped (the "Clear" action) — keeps the
@@ -54,8 +68,10 @@ class SyncOutcome {
         downloaded: downloaded,
         deleted: deleted,
         playlists: playlists,
+        serverPlaylists: serverPlaylists,
         devicePlaylists: devicePlaylists,
         unknownEntries: unknownEntries,
+        interrupted: interrupted,
       );
 
   factory SyncOutcome.fromJson(Map<String, dynamic> json) => SyncOutcome(
@@ -63,9 +79,12 @@ class SyncOutcome {
         downloaded: json['downloaded'] as int? ?? 0,
         deleted: json['deleted'] as int? ?? 0,
         playlists: json['playlists'] as int? ?? 0,
+        serverPlaylists: json['server_playlists'] as int? ?? 0,
         devicePlaylists: json['device_playlists'] as int? ?? 0,
         unknownEntries: json['unknown_entries'] as int? ?? 0,
         error: json['error'] as String?,
+        errorDetail: json['error_detail'] as String?,
+        interrupted: json['interrupted'] as bool? ?? false,
       );
 
   Map<String, dynamic> toJson() => {
@@ -76,9 +95,12 @@ class SyncOutcome {
         'downloaded': downloaded,
         'deleted': deleted,
         'playlists': playlists,
+        'server_playlists': serverPlaylists,
         'device_playlists': devicePlaylists,
         'unknown_entries': unknownEntries,
         if (error != null) 'error': error,
+        if (errorDetail != null) 'error_detail': errorDetail,
+        if (interrupted) 'interrupted': true,
       };
 }
 
@@ -90,11 +112,16 @@ class DeviceInfo {
   /// null = no artist pictures; 'small' (~512px) or 'full'.
   final String? artistImages;
 
+  /// The folders to look for at the top of the card, so the server can
+  /// suggest a player profile; empty from a server that doesn't know them.
+  final List<String> profileMarkers;
+
   const DeviceInfo({
     required this.name,
     required this.deviceType,
     this.maxSizeBytes,
     this.artistImages,
+    this.profileMarkers = const [],
   });
 
   factory DeviceInfo.fromJson(Map<String, dynamic> json) => DeviceInfo(
@@ -102,6 +129,10 @@ class DeviceInfo {
         deviceType: json['device_type'] as String? ?? 'sdcard',
         maxSizeBytes: json['max_size_bytes'] as int?,
         artistImages: json['artist_images'] as String?,
+        profileMarkers: [
+          for (final m in json['profile_markers'] as List? ?? const [])
+            if (m is String) m
+        ],
       );
 }
 
@@ -121,11 +152,17 @@ class TrackChange {
   final int? size;
   final bool transcode;
 
+  /// What the file will take on the card, as the server estimates it: the
+  /// transcoded estimate for a track it transcodes, else [size]. Null from
+  /// a server too old to send it.
+  final int? estimatedSize;
+
   const TrackChange({
     required this.trackId,
     required this.relativePath,
     this.size,
     this.transcode = false,
+    this.estimatedSize,
   });
 
   factory TrackChange.fromJson(Map<String, dynamic> json) => TrackChange(
@@ -133,6 +170,7 @@ class TrackChange {
         relativePath: json['relative_path'] as String,
         size: json['size'] as int?,
         transcode: json['transcode'] == true,
+        estimatedSize: json['estimated_size'] as int?,
       );
 }
 
@@ -317,11 +355,17 @@ class ChangeSet {
   /// every playlist file this device should carry.
   final List<PlaylistFile> playlists;
 
+  /// Tracks on this card whose files left the server's library. The server
+  /// never asks to delete them; the person keeps or deletes them. They are
+  /// also in [downloaded]. Empty from a server too old to send it.
+  final List<TrackChange> gone;
+
   const ChangeSet({
     required this.toDownload,
     required this.toDelete,
     required this.downloaded,
     this.playlists = const [],
+    this.gone = const [],
   });
 
   factory ChangeSet.fromJson(Map<String, dynamic> json) => ChangeSet(
@@ -340,6 +384,10 @@ class ChangeSet {
         playlists: [
           for (final t in (json['playlists'] as List? ?? []))
             PlaylistFile.fromJson(t as Map<String, dynamic>)
+        ],
+        gone: [
+          for (final t in (json['gone'] as List? ?? []))
+            TrackChange.fromJson(t as Map<String, dynamic>)
         ],
       );
 }

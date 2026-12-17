@@ -4,7 +4,7 @@
 // check is user-initiated only — one GitHub API call per button press,
 // never automatic (the app otherwise talks to nothing but your server).
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 
@@ -17,7 +17,7 @@ import 'main.dart' show brandInk;
 import 'syncing_logo.dart';
 
 const _repoUrl = 'https://github.com/missing-foss/trobar-desktop';
-const _docsUrl = 'https://missing-foss.github.io/trobar-server/';
+const _docsUrl = 'https://missing-foss.org/trobar-server/';
 
 class AboutScreen extends StatefulWidget {
   const AboutScreen({super.key, this.openUrl});

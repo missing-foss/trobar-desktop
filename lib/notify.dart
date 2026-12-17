@@ -12,9 +12,12 @@ import 'package:window_manager/window_manager.dart';
 /// user is looking at the app, the in-app summary already told them. Failures
 /// (unsupported platform, missing libnotify) are swallowed: a notification is a
 /// nicety, never a reason to break a sync.
-Future<void> notifyIfUnfocused(String title, String body) async {
+Future<void> notifyIfUnfocused(String title, String body, {bool evenIfFocused = false}) async {
   try {
-    if (await windowManager.isFocused()) return;
+    // No window (none yet, or the platform reports none while another app is
+    // in front) counts as not focused: the notification is shown.
+    final window = WindowManager.instance.getCurrent();
+    if (!evenIfFocused && window != null && window.isFocused) return;
     await LocalNotification(title: title, body: body).show();
   } catch (_) {
     // best-effort only

@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_en.dart';
@@ -78,8 +78,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -87,9 +86,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -115,6 +112,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open folder…'**
   String get openFolder;
+
+  /// No description provided for @showSyncLogs.
+  ///
+  /// In en, this message translates to:
+  /// **'Show sync logs'**
+  String get showSyncLogs;
 
   /// No description provided for @pairTitle.
   ///
@@ -257,8 +260,8 @@ abstract class AppLocalizations {
   /// No description provided for @missingBody.
   ///
   /// In en, this message translates to:
-  /// **'The server expected these files to be here. Re-download them, or leave them deleted (they will not be re-queued)?'**
-  String get missingBody;
+  /// **'{count, plural, one{The server expected this file to be here. Re-download it, or leave it deleted (it will not be re-queued)?} other{The server expected these files to be here. Re-download them, or leave them deleted (they will not be re-queued)?}}'**
+  String missingBody(int count);
 
   /// No description provided for @cancel.
   ///
@@ -269,8 +272,8 @@ abstract class AppLocalizations {
   /// No description provided for @leaveDeleted.
   ///
   /// In en, this message translates to:
-  /// **'Leave deleted'**
-  String get leaveDeleted;
+  /// **'{count, plural, one{Leave it deleted} other{Leave them deleted}}'**
+  String leaveDeleted(int count);
 
   /// No description provided for @redownload.
   ///
@@ -451,6 +454,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save'**
   String get save;
+
+  /// No description provided for @syncInterrupted.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupted: {downloaded} downloaded, {removed} removed'**
+  String syncInterrupted(int downloaded, int removed);
 
   /// No description provided for @syncSummary.
   ///
@@ -662,6 +671,36 @@ abstract class AppLocalizations {
   /// **'Sync failed'**
   String get notifySyncFailed;
 
+  /// No description provided for @syncTrackOf.
+  ///
+  /// In en, this message translates to:
+  /// **'Track {current} of {total}'**
+  String syncTrackOf(int current, int total);
+
+  /// No description provided for @syncMBOf.
+  ///
+  /// In en, this message translates to:
+  /// **'{written} of {size} MB'**
+  String syncMBOf(String written, String size);
+
+  /// No description provided for @syncMBWritten.
+  ///
+  /// In en, this message translates to:
+  /// **'{written} MB written'**
+  String syncMBWritten(String written);
+
+  /// No description provided for @syncAllMBOf.
+  ///
+  /// In en, this message translates to:
+  /// **'this sync: {written} of {size} MB'**
+  String syncAllMBOf(String written, String size);
+
+  /// No description provided for @syncAllMBWritten.
+  ///
+  /// In en, this message translates to:
+  /// **'this sync: {written} MB'**
+  String syncAllMBWritten(String written);
+
   /// No description provided for @syncStop.
   ///
   /// In en, this message translates to:
@@ -725,14 +764,44 @@ abstract class AppLocalizations {
   /// No description provided for @syncNotEnoughSpace.
   ///
   /// In en, this message translates to:
-  /// **'Not enough space on the card: these downloads need at least {needed} GB, and {free} GB is free. Nothing was downloaded; free some space, or lower what is selected for this device.'**
-  String syncNotEnoughSpace(String needed, String free);
+  /// **'Not enough space on the card for everything: these downloads need at least {needed} GB, and {free} GB was free. What fitted was downloaded; {count, plural, =1{1 track ({size} GB) was left out} other{{count} tracks ({size} GB) were left out}}. Free some space, or lower what is selected for this device.'**
+  String syncNotEnoughSpace(String needed, String free, int count, String size);
+
+  /// No description provided for @syncNothingFits.
+  ///
+  /// In en, this message translates to:
+  /// **'Not enough space on the card: these downloads need at least {needed} GB, and {free} GB was free. Nothing was downloaded; free some space, or lower what is selected for this device.'**
+  String syncNothingFits(String needed, String free);
+
+  /// No description provided for @syncServerUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t reach the server: check the connection, then sync again.'**
+  String get syncServerUnreachable;
+
+  /// No description provided for @syncServerFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The server failed (HTTP {status}): try again later.'**
+  String syncServerFailed(int status);
 
   /// No description provided for @syncCardFull.
   ///
   /// In en, this message translates to:
   /// **'The card filled up during the sync. What fit is on it; free some space, or lower what is selected for this device, and sync again.'**
   String get syncCardFull;
+
+  /// No description provided for @syncCardNotConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'The card isn\'t connected, or its Trobar pairing can\'t be read. Nothing was compared or changed. Plug it in and sync again.'**
+  String get syncCardNotConnected;
+
+  /// No description provided for @syncCardLost.
+  ///
+  /// In en, this message translates to:
+  /// **'The card stopped answering during the sync, unplugged perhaps. Tracks copied: {done} of {total}. Plug it back in and sync again; the rest will be copied.'**
+  String syncCardLost(int done, int total);
 
   /// No description provided for @duelTitle.
   ///
@@ -782,11 +851,23 @@ abstract class AppLocalizations {
   /// **'Click a column or press 1–7 to drop'**
   String get duelHint;
 
-  /// No description provided for @syncPlaylists.
+  /// No description provided for @syncServerPlaylists.
   ///
   /// In en, this message translates to:
-  /// **'{written, plural, one{{written} playlist written} other{{written} playlists written}} · {read} of yours read'**
-  String syncPlaylists(int written, int read);
+  /// **'{sent, plural, one{{sent} playlist from the server} other{{sent} playlists from the server}}, {written, plural, =0{none rewritten} other{{written} rewritten}}'**
+  String syncServerPlaylists(int sent, int written);
+
+  /// No description provided for @syncPlaylistsRewritten.
+  ///
+  /// In en, this message translates to:
+  /// **'{written, plural, one{{written} playlist rewritten} other{{written} playlists rewritten}}'**
+  String syncPlaylistsRewritten(int written);
+
+  /// No description provided for @syncOwnPlaylistsRead.
+  ///
+  /// In en, this message translates to:
+  /// **'{read, plural, one{{read} of yours read} other{{read} of yours read}}'**
+  String syncOwnPlaylistsRead(int read);
 
   /// No description provided for @syncUnknownEntries.
   ///
@@ -805,6 +886,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, one{{count} track the server expects is missing on this card. An automatic sync leaves that for you to decide.} other{{count} tracks the server expects are missing on this card. An automatic sync leaves that for you to decide.}}'**
   String missingUndecided(int count);
+
+  /// No description provided for @keptAtPairing.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{This card already held {count} file when it was paired: Trobar keeps it, and never offers it for deletion.} other{This card already held {count} files when it was paired: Trobar keeps them, and never offers them for deletion.}}'**
+  String keptAtPairing(int count);
+
+  /// No description provided for @atPairingUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'Deletions are paused on this card: its list of the files it held when it was paired can\'t be read. Trobar deletes nothing from the card until that list can be read again.'**
+  String get atPairingUnreadable;
 
   /// No description provided for @decide.
   ///
@@ -836,6 +929,36 @@ abstract class AppLocalizations {
   /// **'Always keep files Trobar didn\'t put here, and stop asking'**
   String get orphansAlwaysKeep;
 
+  /// No description provided for @orphansConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Delete {count} file for good?} other{Delete {count} files for good?}}'**
+  String orphansConfirmTitle(int count);
+
+  /// No description provided for @orphansConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'{size} in all{audio, plural, =0{.} one{, including {audio} music file.} other{, including {audio} music files.}} Trobar has no copy of what it didn\'t put here: a deleted file can\'t be brought back.'**
+  String orphansConfirmBody(String size, int audio);
+
+  /// No description provided for @orphansConfirmDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Delete {count} file} other{Delete {count} files}}'**
+  String orphansConfirmDelete(int count);
+
+  /// No description provided for @sizeMegabytes.
+  ///
+  /// In en, this message translates to:
+  /// **'{n} MB'**
+  String sizeMegabytes(String n);
+
+  /// No description provided for @sizeGigabytes.
+  ///
+  /// In en, this message translates to:
+  /// **'{n} GB'**
+  String sizeGigabytes(String n);
+
   /// No description provided for @settingsOrphanPolicy.
   ///
   /// In en, this message translates to:
@@ -853,6 +976,84 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Always keep them'**
   String get settingsOrphanKeep;
+
+  /// No description provided for @goneTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{{count} track is no longer on the server} other{{count} tracks are no longer on the server}}'**
+  String goneTitle(int count);
+
+  /// No description provided for @goneBody.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Its file left the server\'s library. The copy on this card stays, and still plays, until you choose.} other{Their files left the server\'s library. The copies on this card stay, and still play, until you choose.}}'**
+  String goneBody(int count);
+
+  /// No description provided for @goneBodyNoCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Trobar tried to download it, but its file left the server. This card has no copy of it.} other{Trobar tried to download them, but their files left the server. This card has no copy of them.}}'**
+  String goneBodyNoCopy(int count);
+
+  /// No description provided for @goneShowWhich.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Show which} other{Show which}}'**
+  String goneShowWhich(int count);
+
+  /// No description provided for @goneHideList.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide the list'**
+  String get goneHideList;
+
+  /// No description provided for @goneDecideLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Decide later'**
+  String get goneDecideLater;
+
+  /// No description provided for @goneKeep.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep on this card'**
+  String get goneKeep;
+
+  /// No description provided for @goneDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete from this card'**
+  String get goneDelete;
+
+  /// No description provided for @goneForget.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Forget it} other{Forget them}}'**
+  String goneForget(int count);
+
+  /// No description provided for @goneDeleteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{Delete {count} track from this card?} other{Delete {count} tracks from this card?}}'**
+  String goneDeleteTitle(int count);
+
+  /// No description provided for @goneDeleteBody.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{It\'s no longer on the server, so Trobar can\'t download it again.} other{They\'re no longer on the server, so Trobar can\'t download them again.}}'**
+  String goneDeleteBody(int count);
+
+  /// No description provided for @goneDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get goneDeleteConfirm;
+
+  /// No description provided for @goneUndecided.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{{count} track on this card is no longer on the server. An automatic sync leaves that for you to decide.} other{{count} tracks on this card are no longer on the server. An automatic sync leaves that for you to decide.}}'**
+  String goneUndecided(int count);
 }
 
 class _AppLocalizationsDelegate

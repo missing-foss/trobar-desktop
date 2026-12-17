@@ -54,6 +54,24 @@ void main() {
     expect([old.playlists, old.devicePlaylists, old.unknownEntries], [0, 0, 0]);
   });
 
+  test('an interrupted sync round-trips, survives Clear, and an older file reads as not',
+      () async {
+    await writeSyncOutcome(
+        root, SyncOutcome(syncedAt: DateTime.now(), downloaded: 2, error: 'pulled', interrupted: true));
+    final read = (await readSyncOutcome(root))!;
+    expect(read.interrupted, isTrue);
+    expect(read.withoutError().interrupted, isTrue);
+    expect(read.withoutError().error, isNull);
+
+    await writeSyncOutcome(root, SyncOutcome(syncedAt: DateTime.now(), downloaded: 2));
+    expect((await readSyncOutcome(root))!.interrupted, isFalse);
+    expect(await syncStateFileFor(root).readAsString(), isNot(contains('interrupted')));
+
+    await syncStateFileFor(root)
+        .writeAsString('{"synced_at":"2026-07-20T09:00:00Z","downloaded":1,"deleted":0}');
+    expect((await readSyncOutcome(root))!.interrupted, isFalse);
+  });
+
   test('the timestamp is persisted as UTC, not local wall-clock (#39)',
       () async {
     await writeSyncOutcome(

@@ -7,19 +7,23 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'paired_card.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:trobar_desktop/api_client.dart';
+import 'package:trobar_desktop/card_store.dart';
 import 'package:trobar_desktop/models.dart';
 import 'package:trobar_desktop/sync_engine.dart';
 
 const _config = DeviceConfig(serverUrl: 'http://srv', token: 't0k');
 
 ApiClient _client(Map<int, List<int>> files, List<Map<String, dynamic>> acks,
-    {Map<String, List<int>> artistImages = const {}, List<Uri>? imageRequests}) {
+    {Map<String, List<int>> artistImages = const {}, List<Uri>? imageRequests,
+    Map<int, int> statuses = const {}, List<Map<String, dynamic>>? storage,
+    void Function(int id)? onFile}) {
   return ApiClient(_config, httpClient: MockClient.streaming((req, body) async {
     if (req.url.path == '/api/device/artist-image') {
       imageRequests?.add(req.url);
@@ -29,6 +33,8 @@ ApiClient _client(Map<int, List<int>> files, List<Map<String, dynamic>> acks,
     }
     if (req.url.path.startsWith('/api/device/file/')) {
       final id = int.parse(req.url.pathSegments.last);
+      onFile?.call(id);
+      if (statuses[id] != null) return http.StreamedResponse(const Stream.empty(), statuses[id]!);
       final content = files[id];
       if (content == null) {
         return http.StreamedResponse(const Stream.empty(), 404);
@@ -40,6 +46,7 @@ ApiClient _client(Map<int, List<int>> files, List<Map<String, dynamic>> acks,
       return http.StreamedResponse(Stream.value(utf8.encode('{"status":"ok"}')), 200);
     }
     if (req.url.path == '/api/device/storage') {
+      storage?.add(jsonDecode(await utf8.decodeStream(body)) as Map<String, dynamic>);
       return http.StreamedResponse(Stream.value(utf8.encode('{"status":"ok"}')), 200);
     }
     return http.StreamedResponse(const Stream.empty(), 404);
@@ -61,6 +68,17 @@ ApiClient _playlistServer(List<Map<String, dynamic>> uploads,
 
 const _empty = ChangeSet(toDownload: [], toDelete: [], downloaded: []);
 
+/// A server that answers the held report with [status] and [matched], and
+/// records each body.
+ApiClient _heldServer(List<Map<String, dynamic>> bodies, {int status = 200, int matched = 1}) =>
+    ApiClient(_config, httpClient: MockClient((req) async {
+      if (req.url.path == '/api/device/held') {
+        bodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+        return http.Response('{"matched": $matched, "paths": []}', status);
+      }
+      return http.Response('{"status":"ok"}', 200);
+    }));
+
 TrackChange _track(int id, String path, {int? size}) =>
     TrackChange(trackId: id, relativePath: path, size: size);
 
@@ -68,7 +86,7 @@ void main() {
   late Directory card;
 
   setUp(() async {
-    card = await Directory.systemTemp.createTemp('trobar-test-');
+    card = await pairedCard('trobar-test-');
   });
 
   tearDown(() async {
@@ -121,10 +139,50 @@ void main() {
     ]);
   });
 
+  test('reports the audio Trobar does not manage as foreign_bytes', () async {
+    Future<void> put(String rel, int n) async {
+      final f = File(p.join(card.path, rel));
+      await f.parent.create(recursive: true);
+      await f.writeAsBytes(List.filled(n, 1));
+    }
+
+    await put('Hand/Copied/01 - Mine.flac', 500); // copied by hand: counts
+    await put('Hand/Copied/02 - Mine.MP3', 70); // any case of extension
+    await put('Old/Kept.opus', 30); // kept after leaving the server: counts
+    await put('.Trash-1000/files/gone.flac', 300); // hidden folder: not
+    await put('Hand/Copied/cover.jpg', 100); // not audio
+    await put('.trobar/x.flac', 9); // Trobar's own
+    await put('Hand/Copied/._01 - Mine.flac', 4000); // macOS AppleDouble: not
+    await put('A/B/01 - Managed.flac', 200); // the server counts it
+    final storage = <Map<String, dynamic>>[];
+    final engine = SyncEngine(_client({1: List.filled(1234, 7)}, [], storage: storage), card,
+        space: (_) async => (free: 10, total: 100));
+
+    await engine.run(ChangeSet(
+      toDownload: [_track(1, 'N/M/01 - New.flac')], // written now: the server counts it
+      toDelete: const [],
+      downloaded: [_track(2, 'A/B/01 - Managed.flac')],
+    ));
+
+    expect(storage, [
+      {'free_bytes': 10, 'total_bytes': 100, 'foreign_bytes': 600}
+    ]);
+  });
+
+  test('a card that cannot be read is not measured, and sends no foreign_bytes', () async {
+    final gone = Directory(p.join(card.path, 'unplugged'));
+    final storage = <Map<String, dynamic>>[];
+    final engine = SyncEngine(_client(const {}, [], storage: storage), gone,
+        space: (_) async => (free: 10, total: 100));
+    expect(await engine.foreignAudioBytes(_empty), isNull);
+    await engine.api.reportStorage(freeBytes: 10, totalBytes: 100, foreignBytes: null);
+    expect(storage.single.containsKey('foreign_bytes'), isFalse);
+  });
+
   test('a failed download leaves no partial file and keeps syncing', () async {
     final acks = <Map<String, dynamic>>[];
     final engine =
-        SyncEngine(_client({2: List.filled(10, 1)}, acks), card); // id 1 -> 404
+        SyncEngine(_client({2: List.filled(10, 1)}, acks, statuses: {1: 403}), card); // id 1 refused
 
     final result = await engine.run(ChangeSet(
       toDownload: [
@@ -168,6 +226,51 @@ void main() {
     ]);
   });
 
+  test('a file the card held at pairing is kept when the server removes its track', () async {
+    Future<File> put(String rel) async {
+      final f = File(p.joinAll([card.path, ...rel.split('/')]));
+      await f.parent.create(recursive: true);
+      await f.writeAsBytes([1, 2, 3]);
+      return f;
+    }
+
+    final own = await put('Mine/Alice Ray/phare.flac');
+    final trobars = await put('Alice Ray/Lanterns/02 - Harbour.flac');
+    await addAtPairing(card, ['Mine/Alice Ray/phare.flac']);
+    final acks = <Map<String, dynamic>>[];
+    final result = await SyncEngine(_client({}, acks), card).run(ChangeSet(
+      toDownload: const [],
+      toDelete: [_track(9, 'Mine/Alice Ray/phare.flac'), _track(10, 'Alice Ray/Lanterns/02 - Harbour.flac')],
+      downloaded: const [],
+    ));
+    expect(own.existsSync(), isTrue);
+    expect(trobars.existsSync(), isFalse); // the control: Trobar's own file goes
+    expect(result.deletedCount, 1);
+    // Both leave the device's list on the server; only the file stays.
+    expect(acks, [
+      {'track_id': 9, 'status': 'removed'},
+      {'track_id': 10, 'status': 'removed'},
+    ]);
+  });
+
+  test('an at-pairing list that cannot be read deletes nothing and acknowledges nothing', () async {
+    final own = File(p.joinAll([card.path, 'Mine', 'Alice Ray', 'phare.flac']));
+    await own.parent.create(recursive: true);
+    await own.writeAsBytes([1, 2, 3]);
+    await addAtPairing(card, ['Mine/Alice Ray/phare.flac']);
+    // Cut short, as an interrupted write leaves it.
+    await atPairingFileFor(card).writeAsString('{"paths": ["Mine/Ali');
+    final acks = <Map<String, dynamic>>[];
+    final result = await SyncEngine(_client({}, acks), card).run(ChangeSet(
+      toDownload: const [],
+      toDelete: [_track(9, 'Mine/Alice Ray/phare.flac')],
+      downloaded: const [],
+    ));
+    expect(own.existsSync(), isTrue);
+    expect(result.deletedCount, 0);
+    expect(acks, isEmpty); // the server asks again next sync
+  });
+
   test('findMissing flags exactly the absent downloaded tracks', () async {
     final present = File(p.join(card.path, 'A', 'B', '01 - Here.flac'));
     await present.parent.create(recursive: true);
@@ -208,7 +311,9 @@ void main() {
 
     expect(orphans, ['A/B/01 - Kept.flac', 'C/random-note.txt']);
 
-    await engine.deleteOrphans(orphans);
+    // Both deleted and counted; one already gone isn't counted again.
+    expect(await engine.deleteOrphans([...orphans, 'C/never-there.txt']), 2);
+    expect(await engine.deleteOrphans(orphans), 0);
     expect(File(p.join(card.path, 'A', 'B', '01 - Kept.mp3')).existsSync(),
         isTrue);
     expect(File(p.join(card.path, 'A', 'B', '01 - Kept.flac')).existsSync(),
@@ -251,10 +356,238 @@ void main() {
     ]);
   });
 
+  test('readManifestTags sends the tags it can read, at the card path, and skips the rest', () async {
+    Future<void> put(String rel, List<int> bytes) async {
+      final f = File(p.joinAll([card.path, ...rel.split('/')]));
+      await f.parent.create(recursive: true);
+      await f.writeAsBytes(bytes);
+    }
+
+    await put('Mine/Alice/phare.flac', File('test/fixtures/tags/tone.flac').readAsBytesSync());
+    await put('Mine/Alice/phare.opus', File('test/fixtures/tags/tone.opus').readAsBytesSync());
+    await put('Mine/untagged.flac', File('test/fixtures/tags/untagged.flac').readAsBytesSync());
+    await put('Mine/broken.mp3', [1, 2, 3]);
+    final engine = SyncEngine(_client({}, []), card);
+    final tagged = await engine.readManifestTags(
+        ['Mine/Alice/phare.flac', 'Mine/untagged.flac', 'Mine/broken.mp3', 'Mine/Alice/phare.opus', 'Mine/gone.ogg']);
+    expect(tagged.map((e) => e['path']), ['Mine/Alice/phare.flac', 'Mine/Alice/phare.opus']);
+    expect(tagged.first, {
+      'path': 'Mine/Alice/phare.flac', 'artist': 'Alice Ray', 'album': 'Lanternes d’été', 'title': 'Phare',
+      'duration': 3.5,
+    });
+  });
+
+  group('a card that stops answering', () {
+    final five = ChangeSet(
+        toDownload: [for (var i = 1; i <= 5; i++) _track(i, 'Alice Ray/Lanternes/0$i - Song.flac')],
+        toDelete: const [],
+        downloaded: const []);
+    final files = {for (var i = 1; i <= 5; i++) i: List.filled(10, i)};
+
+    test('pulled out at the third download: two copied, the rest not tried, nothing else run', () async {
+      final acks = <Map<String, dynamic>>[];
+      final asked = <int>[];
+      final storage = <Map<String, dynamic>>[];
+      final api = _client(files, acks, storage: storage, onFile: (id) {
+        asked.add(id);
+        if (id == 3) card.deleteSync(recursive: true);
+      });
+      final result = await SyncEngine(api, card, wait: (_) async {}).run(five);
+      expect(result.cardLost, isTrue);
+      expect(result.downloadedCount, 2);
+      expect(result.queued, 5);
+      expect(result.firstError, isNull);
+      expect(asked, [1, 2, 3]);
+      expect([for (final a in acks) a['track_id']], [1, 2]);
+      expect(storage, isEmpty);
+      await card.create(); // for tearDown
+    });
+
+    test('a file that cannot be written on a card still there is an error, and the rest go on', () async {
+      final acks = <Map<String, dynamic>>[];
+      // A folder where track 2's file would go: its rename fails.
+      await Directory(p.join(card.path, 'Alice Ray', 'Lanternes', '02 - Song.flac')).create(recursive: true);
+      final result = await SyncEngine(_client(files, acks), card, wait: (_) async {}).run(five);
+      expect(result.cardLost, isFalse);
+      expect(result.firstError, contains('02 - Song.flac'));
+      expect([for (final a in acks) a['track_id']], [1, 3, 4, 5]);
+    });
+
+    test('a download reaches the card before the server is told', () async {
+      final events = <String>[];
+      final api = ApiClient(_config, httpClient: MockClient.streaming((req, body) async {
+        if (req.url.path.startsWith('/api/device/file/')) {
+          return http.StreamedResponse(Stream.value([1, 2, 3]), 200);
+        }
+        if (req.url.path == '/api/device/ack') {
+          final a = jsonDecode(await utf8.decodeStream(body)) as Map<String, dynamic>;
+          events.add('ack ${a['track_id']}');
+        }
+        return http.StreamedResponse(Stream.value(utf8.encode('{"status":"ok"}')), 200);
+      }));
+      await SyncEngine(api, card, wait: (_) async {}, flushFile: (f) async {
+        events.add('flush ${p.basename(f.path)} ${await f.length()}');
+      }).run(ChangeSet(toDownload: [_track(1, 'A/B/01 - X.flac'), _track(2, 'A/B/02 - Y.flac')],
+          toDelete: const [], downloaded: const []));
+      expect(events, ['flush 01 - X.flac 3', 'ack 1', 'flush 02 - Y.flac 3', 'ack 2']);
+    });
+
+    test('flushFileToCard leaves the file as it was', () async {
+      final f = File(p.join(card.path, 'x.flac'))..writeAsBytesSync([1, 2, 3]);
+      await flushFileToCard(f);
+      expect(f.readAsBytesSync(), [1, 2, 3]);
+    });
+  });
+
+  group('reportHeld', () {
+    Future<File> put(String rel, List<int> bytes) async {
+      final f = File(p.joinAll([card.path, ...rel.split('/')]));
+      await f.parent.create(recursive: true);
+      await f.writeAsBytes(bytes);
+      return f;
+    }
+
+    final flac = File('test/fixtures/tags/tone.flac').readAsBytesSync();
+    final wanted = ChangeSet(
+        toDownload: [_track(1, 'Alice Ray/Lanternes/01 - Phare.flac')],
+        toDelete: const [],
+        downloaded: [_track(2, 'Bob Fenn/Lune/01 - Here.flac')]);
+
+    test('sends the audio Trobar did not put there, with the tags it can read', () async {
+      await put('Mine/phare.flac', flac);
+      await put('Mine/broken.mp3', [1, 2, 3]);
+      await put('Mine/notes.txt', [1]);
+      await put('.Trash-1000/files/old.flac', flac);
+      await put('Bob Fenn/Lune/01 - Here.flac', [1]); // Trobar's own
+      final bodies = <Map<String, dynamic>>[];
+      expect(await SyncEngine(_heldServer(bodies), card).reportHeld(wanted), isTrue);
+      expect(bodies.single['paths'], ['Mine/broken.mp3', 'Mine/phare.flac']);
+      expect(bodies.single['tagged'], [
+        {'path': 'Mine/phare.flac', 'artist': 'Alice Ray', 'album': 'Lanternes d’été', 'title': 'Phare',
+          'duration': 3.5}
+      ]);
+    });
+
+    test('asks nothing with nothing to download or nothing of the person\'s', () async {
+      final bodies = <Map<String, dynamic>>[];
+      await put('Bob Fenn/Lune/01 - Here.flac', [1]);
+      expect(await SyncEngine(_heldServer(bodies), card).reportHeld(wanted), isFalse); // only Trobar's file
+      await put('Mine/phare.flac', flac);
+      expect(await SyncEngine(_heldServer(bodies), card).reportHeld(
+          ChangeSet(toDownload: const [], toDelete: const [], downloaded: wanted.downloaded)), isFalse);
+      expect(bodies, isEmpty);
+    });
+
+    test('no match, an older server or a failing one: nothing to fetch again', () async {
+      await put('Mine/phare.flac', flac);
+      for (final (status, matched) in [(200, 0), (404, 1), (500, 1)]) {
+        final bodies = <Map<String, dynamic>>[];
+        expect(await SyncEngine(_heldServer(bodies, status: status, matched: matched), card).reportHeld(wanted),
+            isFalse, reason: '$status');
+        expect(bodies, hasLength(1));
+      }
+    });
+
+    test("a file at a path this sync downloads is never sent as the person's own", () async {
+      // Trobar's own download whose ack never reached the server: taken for
+      // the person's, it would be theirs and never deleted by a sync.
+      await put('Alice Ray/Lanternes/01 - Phare.flac', flac);
+      await put('Mine/phare.flac', flac);
+      final bodies = <Map<String, dynamic>>[];
+      await SyncEngine(_heldServer(bodies), card).reportHeld(wanted);
+      expect(bodies.single['paths'], ['Mine/phare.flac']);
+      expect([for (final t in bodies.single['tagged'] as List) (t as Map)['path']], ['Mine/phare.flac']);
+    });
+
+    test('the tag cache keeps only the files of the last call', () async {
+      await put('Mine/a.flac', flac);
+      await put('Mine/b.flac', flac);
+      final engine = SyncEngine(_heldServer([]), card);
+      await engine.readManifestTags(['Mine/a.flac', 'Mine/b.flac']);
+      expect((await readTagCache(card)).keys, unorderedEquals(['Mine/a.flac', 'Mine/b.flac']));
+      await engine.readManifestTags(['Mine/a.flac']);
+      expect((await readTagCache(card)).keys, ['Mine/a.flac']);
+    });
+
+    test('tags are read again only when a file changes', () async {
+      final f = await put('Mine/phare.flac', flac);
+      final engine = SyncEngine(_heldServer([]), card);
+      expect((await engine.readManifestTags(['Mine/phare.flac'])).single['title'], 'Phare');
+      // Same size and time, other bytes: the cache answers.
+      final when = f.lastModifiedSync();
+      f.writeAsBytesSync(List.filled(flac.length, 0));
+      f.setLastModifiedSync(when);
+      expect((await engine.readManifestTags(['Mine/phare.flac'])).single['title'], 'Phare');
+      // Another size: read again, and these bytes have no tags.
+      f.writeAsBytesSync(List.filled(100, 0));
+      expect(await engine.readManifestTags(['Mine/phare.flac']), isEmpty);
+      // A cache that can't be read only means reading.
+      await put('Mine/phare.flac', flac);
+      await tagCacheFileFor(card).writeAsString('{"files": ');
+      expect((await engine.readManifestTags(['Mine/phare.flac'])).single['title'], 'Phare');
+    });
+  });
+
+  test('every card walk leaves out what the system keeps there, the same way', () async {
+    const music = [
+      'Hand/01 - Mine.flac', // the person's
+      // Trobar writes an artist with a leading dot to a dot folder.
+      '.38 Special/Wild-Eyed Southern Boys/01 - Hold On Loosely.flac',
+      'Hand/.Hidden Track.flac', // a name of the person's own
+    ];
+    for (final rel in [
+      ...music,
+      '.Trash-1000/files/old.flac', // a desktop's trash on the card
+      '.Trash/old.flac',
+      'Hand/._01 - Mine.flac', // the file macOS writes beside each copy
+      'Hand/.DS_Store',
+      '.Spotlight-V100/Store-V2/x.flac',
+      '.fseventsd/x.flac',
+      '.trobar/x.flac',
+    ]) {
+      final f = File(p.joinAll([card.path, ...rel.split('/')]));
+      await f.parent.create(recursive: true);
+      await f.writeAsBytes([1, 2, 3]);
+    }
+    final sorted = [...music]..sort();
+    final engine = SyncEngine(_client({}, []), card);
+    expect(await engine.findOrphans(_empty), sorted);
+    expect(await engine.collectManifestPaths(), sorted);
+    expect(await engine.foreignAudioPaths(_empty), sorted);
+    expect(await engine.foreignAudioBytes(_empty), 9);
+  });
+
   test('collectManifestPaths on a blank card returns an empty list',
       () async {
     final engine = SyncEngine(_client({}, []), card);
     expect(await engine.collectManifestPaths(), isEmpty);
+  });
+
+  test('a playlist already on the card as it is is not counted as written',
+      () async {
+    final engine = SyncEngine(_client({}, []), card);
+    const marker = SyncEngine.m3uMarker;
+    ChangeSet withPlaylist(String content) => ChangeSet(
+          toDownload: const [],
+          toDelete: const [],
+          downloaded: const [],
+          playlists: [
+            PlaylistFile(name: 'Road Trip', filename: 'Road Trip.m3u8', content: content),
+          ],
+        );
+    const first = '#EXTM3U\n$marker\n#PLAYLIST:Road Trip\nArt/Al/01 - One.mp3\n';
+    expect((await engine.run(withPlaylist(first))).playlistCount, 1);
+    final file = File(p.join(card.path, 'Road Trip.m3u8'));
+    final before = file.lastModifiedSync();
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+
+    expect((await engine.run(withPlaylist(first))).playlistCount, 0,
+        reason: 'unchanged: nothing written, nothing counted');
+    expect(file.lastModifiedSync(), before);
+
+    const second = '$first' 'Art/Al/02 - Two.mp3\n';
+    expect((await engine.run(withPlaylist(second))).playlistCount, 1);
+    expect(file.readAsStringSync(), second);
   });
 
   test('playlists: writes, updates, stale-deletes managed, spares foreign',
@@ -592,6 +925,144 @@ void main() {
           toDownload: [], toDelete: [], downloaded: [], playlists: [pl]));
       expect(await File(p.join(card.path, 'Road Trip.m3u8')).readAsString(),
           '#EXTM3U\nmine/a.mp3\n');
+    });
+  });
+
+  group('tracks no longer on the server', () {
+    Future<void> put(String rel) async {
+      final f = File(p.join(card.path, rel));
+      await f.parent.create(recursive: true);
+      await f.writeAsBytes([1, 2, 3]);
+    }
+
+    test('the changes name them, and a server without the list gives none', () {
+      final withGone = ChangeSet.fromJson({
+        'to_download': [], 'to_delete': [], 'downloaded': [],
+        'gone': [{'track_id': 5, 'relative_path': 'A/1.flac'}],
+      });
+      expect(withGone.gone.map((t) => (t.trackId, t.relativePath)), [(5, 'A/1.flac')]);
+      expect(ChangeSet.fromJson({'to_download': [], 'to_delete': [], 'downloaded': []}).gone, isEmpty);
+    });
+
+    test('one missing from the card is never asked for again', () async {
+      final engine = SyncEngine(_client({}, []), card);
+      final missing = await engine.findMissing(ChangeSet(
+          toDownload: const [], toDelete: const [],
+          downloaded: [_track(5, 'A/1.flac'), _track(6, 'A/2.flac')],
+          gone: [_track(5, 'A/1.flac')]));
+      expect(missing.map((t) => t.trackId), [6]);
+    });
+
+    test('split by whether the card holds a copy, a 404 among those without', () async {
+      await put('A/1.flac');
+      final engine = SyncEngine(_client({}, []), card);
+      final split = await engine.splitGone(
+          ChangeSet(toDownload: const [], toDelete: const [], downloaded: const [],
+              gone: [_track(5, 'A/1.flac'), _track(6, 'A/2.flac'), _track(7, '../escape.flac')]),
+          [_track(6, 'A/2.flac'), _track(8, 'B/3.flac')]);
+      expect(split.held.map((t) => t.trackId), [5]);
+      expect(split.noCopy.map((t) => t.trackId), [6, 8]); // one list only; a crafted path in neither
+    });
+
+    test('Delete removes the copies and their empty folders, and names what went', () async {
+      await put('A/B/1.flac');
+      final engine = SyncEngine(_client({}, []), card);
+      final done = await engine.deleteGoneCopies([_track(5, 'A/B/1.flac'), _track(6, 'A/B/2.flac')]);
+      expect(done.map((t) => t.trackId), [5, 6]); // deleted, or already not there
+      expect(Directory(p.join(card.path, 'A')).existsSync(), isFalse);
+    });
+
+    test('a copy kept on the card is never a stray file', () async {
+      await put('A/1.flac');
+      await put('A/2.flac');
+      await addKept(card, ['A/1.flac']);
+      final engine = SyncEngine(_client({}, []), card);
+      expect(await engine.findOrphans(_empty), ['A/2.flac']);
+    });
+
+    test('the kept list adds up, and an unreadable one is empty', () async {
+      await addKept(card, ['B/2.flac']);
+      await addKept(card, ['A/1.flac', 'B/2.flac']);
+      expect(await readKept(card), {'A/1.flac', 'B/2.flac'});
+      await keptFileFor(card).writeAsString('not json');
+      expect(await readKept(card), isNull); // unknown, not "nothing kept"
+      await addKept(card, ['C/3.flac']);
+      expect(await readKept(card), {'C/3.flac'});
+      expect(File('${keptFileFor(card).path}.unreadable').readAsStringSync(), 'not json');
+    });
+
+    test('an unreadable kept list asks about no stray at all', () async {
+      await put('A/1.flac');
+      final engine = SyncEngine(_client({}, []), card);
+      expect(await engine.findOrphans(_empty), ['A/1.flac']); // the control
+      await keptFileFor(card).parent.create(recursive: true);
+      await keptFileFor(card).writeAsString('not json');
+      expect(await engine.findOrphans(_empty), isEmpty);
+    });
+
+    test('what was on the card at pairing is never a stray file, but still goes in the manifest',
+        () async {
+      await put('Mine/1.flac');
+      await put('Mine/cover.jpg');
+      final engine = SyncEngine(_client({}, []), card);
+      expect(await engine.findOrphans(_empty), ['Mine/1.flac', 'Mine/cover.jpg']); // the control
+      await engine.recordAtPairing();
+      await put('Later/2.flac'); // arrived after pairing: a stray like any other
+      expect(await readAtPairing(card), {'Mine/1.flac', 'Mine/cover.jpg'});
+      expect(await engine.findOrphans(_empty), ['Later/2.flac']);
+      expect(await engine.collectManifestPaths(), ['Later/2.flac', 'Mine/1.flac']);
+    });
+
+    test('an unreadable at-pairing list asks about no stray at all', () async {
+      await put('A/1.flac');
+      await atPairingFileFor(card).parent.create(recursive: true);
+      await atPairingFileFor(card).writeAsString('not json');
+      final engine = SyncEngine(_client({}, []), card);
+      expect(await readAtPairing(card), isNull);
+      expect(await engine.findOrphans(_empty), isEmpty);
+      expect(await engine.collectManifestPaths(), ['A/1.flac']); // the manifest still sees it
+    });
+
+    test('sizeOf adds up the files that are there', () async {
+      await put('A/1.flac');
+      await File(p.join(card.path, 'A/1.flac')).writeAsBytes(List.filled(300, 0));
+      await File(p.join(card.path, 'A/2.txt')).writeAsBytes(List.filled(45, 0));
+      final engine = SyncEngine(_client({}, []), card);
+      expect(await engine.sizeOf(['A/1.flac', 'A/2.txt', 'A/missing.flac']), 345);
+    });
+
+    test('a card that is not there deletes nothing and reports nothing gone', () async {
+      final unplugged = Directory(p.join(card.path, 'unplugged-card'));
+      expect(unplugged.existsSync(), isFalse); // control
+      final engine = SyncEngine(_client({}, []), unplugged);
+      expect(await engine.cardPresent(), isFalse);
+      expect(await SyncEngine(_client({}, []), card).cardPresent(), isTrue);
+      final done = await engine.deleteGoneCopies([_track(5, 'A/1.flac')]);
+      expect(done.map((t) => t.trackId), isEmpty);
+    });
+
+    test('a card whose folder cannot be listed is not there', () async {
+      final locked = Directory(p.join(card.path, 'locked'))..createSync();
+      Process.runSync('chmod', ['000', locked.path]);
+      addTearDown(() => Process.runSync('chmod', ['755', locked.path]));
+      expect(locked.existsSync(), isTrue); // control: it exists
+      expect(await SyncEngine(_client({}, []), locked).cardPresent(), isFalse);
+    },
+        // chmod 000 locks nothing for root (CI runs as root), and Windows has
+        // no chmod: there the test would claim cover it can't give.
+        skip: Platform.isWindows
+            ? 'no chmod on Windows'
+            : Process.runSync('id', ['-u']).stdout.toString().trim() == '0'
+                ? 'root can list a mode-000 folder'
+                : false);
+
+    test('a card that is not there holds every copy, never "no copy"', () async {
+      final engine = SyncEngine(_client({}, []), Directory(p.join(card.path, 'unplugged-card')));
+      final split = await engine.splitGone(
+          ChangeSet(toDownload: const [], toDelete: const [], downloaded: const [], gone: [_track(5, 'A/1.flac')]),
+          [_track(8, 'B/3.flac')]);
+      expect(split.held.map((t) => t.trackId), [5]);
+      expect(split.noCopy.map((t) => t.trackId), [8]); // a 404 is the server's word, card or not
     });
   });
 }

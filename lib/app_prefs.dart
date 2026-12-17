@@ -144,6 +144,9 @@ class AppPrefs {
         flush: true);
   }
 
+  /// The sync logs' folder, beside the settings file.
+  Directory get logsDir => Directory(p.join(_file.parent.path, 'logs'));
+
   /// Remembers [path] for next launch (#66) — a no-op if it's already there.
   Future<void> addLocalFolder(String path) async {
     if (localFolders.contains(path)) return;

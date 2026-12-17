@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'paired_card.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -24,7 +25,7 @@ TrackChange _track(int id) =>
 
 void main() {
   late Directory card;
-  setUp(() async => card = await Directory.systemTemp.createTemp('trobar-cancel-'));
+  setUp(() async => card = await pairedCard('trobar-cancel-'));
   tearDown(() => card.delete(recursive: true));
 
   Iterable<File> parts() => card
@@ -93,7 +94,7 @@ void main() {
             toDownload: [_track(1), _track(2)],
             toDelete: const [],
             downloaded: const []),
-        onProgress: (pr) => stop = pr.done == 2, // stop as track 2 starts
+        onProgress: (pr) => stop = pr.current == 2, // stop as track 2 starts
         isCancelled: () => stop);
 
     expect(result.cancelled, isTrue);

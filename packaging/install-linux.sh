@@ -19,12 +19,43 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # the app won't even start if it's missing — surface that now with a fix rather
 # than let the user hit a cryptic "cannot open shared object" at launch. Warn,
 # don't block: the install itself is fine; only running needs the lib.
-if ! ldconfig -p 2>/dev/null | grep -q 'libnotify\.so\.4'; then
-  echo "WARNING: libnotify.so.4 not found — Trobar won't start until you install it:" >&2
-  echo "  Debian/Ubuntu: sudo apt install libnotify4" >&2
-  echo "  Fedora:        sudo dnf install libnotify" >&2
-  echo >&2
-fi
+# ldconfig is often outside a normal user's PATH (Fedora Atomic keeps it in
+# /usr/sbin), so look there too, and in the usual library folders: a check that
+# can't run must never read as "not installed".
+libnotify_state() {
+  local ldc dir
+  ldc="$(command -v ldconfig || true)"
+  for dir in /usr/sbin /sbin; do
+    [ -z "$ldc" ] && [ -x "$dir/ldconfig" ] && ldc="$dir/ldconfig"
+  done
+  for dir in /usr/lib64 /lib64 /usr/lib /lib /usr/lib/*-linux-gnu /lib/*-linux-gnu; do
+    [ -e "$dir/libnotify.so.4" ] && { echo found; return; }
+  done
+  # Read once, whole: a grep that stops at the first match would cut
+  # ldconfig off, and under pipefail a found library would read as missing.
+  local listing
+  if [ -n "$ldc" ] && listing="$("$ldc" -p 2>/dev/null)"; then
+    case "$listing" in
+      *libnotify.so.4*) echo found ;;
+      *) echo missing ;;
+    esac
+  else
+    echo unknown
+  fi
+}
+case "$(libnotify_state)" in
+  missing)
+    echo "WARNING: libnotify.so.4 not found — Trobar won't start until you install it:" >&2
+    echo "  Debian/Ubuntu: sudo apt install libnotify4" >&2
+    echo "  Fedora:        sudo dnf install libnotify" >&2
+    echo >&2
+    ;;
+  unknown)
+    echo "Note: couldn't check for libnotify.so.4, which Trobar needs to start." >&2
+    echo "  If Trobar doesn't start, install it (Debian/Ubuntu: libnotify4, Fedora: libnotify)." >&2
+    echo >&2
+    ;;
+esac
 
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 APPDIR="$HOME/.local/lib/trobar-desktop"

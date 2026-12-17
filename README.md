@@ -45,12 +45,27 @@ uses (the server computes what the card is missing; files are written
 atomically and acked with the real byte count), and **transcoding is
 server-side** — the client just downloads whatever it's served. The full model
 (sync protocol, on-device naming, playlists, artist pictures) is in the
-[Desktop client guide](https://missing-foss.github.io/trobar-server/clients/desktop/).
+[Desktop client guide](https://missing-foss.org/trobar-server/clients/desktop/).
 
 > **Security:** the pairing token is stored in plaintext on the card so it
 > travels with it — treat a lost or stolen card as a credential to revoke
 > (regenerate it under *Profile → Devices* in the web app). See
 > [SECURITY.md](SECURITY.md).
+
+### Sync logs
+
+Each sync writes what it did to a file in a `logs` folder beside the app's
+settings, and the last 20 are kept. **Show sync logs** on the start screen
+opens that folder, so a log can be attached to a report. The folder is:
+
+- Linux: `~/.config/trobar-desktop/logs` (or under `$XDG_CONFIG_HOME`)
+- Windows: `%APPDATA%\trobar-desktop\logs`
+- macOS: `~/Library/Application Support/trobar-desktop/logs`
+
+A log names each track by its id and its path on the card, and says each
+question asked and its answer. It never holds the pairing token, the
+server's address, where the card sits on the computer, or anything from the
+files themselves.
 
 ## Develop
 
@@ -83,4 +98,4 @@ client. Bundled third-party components (the Flutter engine and Dart
 packages) keep their own licenses — see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Contributing a translation? See [Translating Trobar](https://missing-foss.github.io/trobar-server/project/translations/).
+Contributing a translation? See [Translating Trobar](https://missing-foss.org/trobar-server/project/translations/).
