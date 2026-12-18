@@ -230,12 +230,13 @@ jobs:
         # libnotify-dev is the one package-linux.sh checks for itself
         # (local_notifier links it); libxi-dev is for the window library that
         # window_manager's nativeapi compiles at build time, with clang, against
-        # GTK 3, X11 and Xi; the rest are Flutter's standard Linux toolchain.
+        # GTK 3, X11 and Xi (libx11-dev named, not left to libgtk-3-dev's
+        # dependencies); the rest are Flutter's standard Linux toolchain.
         # Explicit rather than trusting the runner image, so an image update
         # cannot silently change what this build links.
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy clang cmake ninja-build pkg-config libgtk-3-dev libxi-dev libnotify-dev
+          sudo apt-get install -qy clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev libnotify-dev
       - name: Read the pinned toolchain
         id: tools
         run: |

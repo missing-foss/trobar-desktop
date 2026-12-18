@@ -12,7 +12,11 @@ is its tag's. Versions before 0.11.0 are in the git log.
 
 ## [Unreleased]
 
-## [0.13.0]
+## [0.13.1]
+
+0.13.0 was tagged but never released: its release run stopped on a build
+library missing from the release machines. Everything below ships first in
+0.13.1.
 
 ### Added
 

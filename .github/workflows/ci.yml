@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Desktop CI: the pre-merge verify gate. Runs on every push/PR.
-# analyze + test only: engine tests run against temp dirs and a mocked API,
-# no GTK build deps needed. Read-only token, pinned majors.
+# analyze + test: engine tests run against temp dirs and a mocked API, but
+# `flutter test` still builds the window library's native assets, so the test
+# job installs their compiler and headers. Read-only token, pinned majors.
 name: ci
 on:
   push:
@@ -21,6 +22,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Compiler and headers for the window library built at build time
+        # window_manager reaches the window through nativeapi, whose build hook
+        # compiles a C++ library on every build, `flutter test` included. On a
+        # Linux host the hook looks for clang only, and it finds GTK 3, X11 and
+        # Xi with pkg-config. Without these packages `flutter test` fails while
+        # building native assets, before any test runs. Explicit rather than
+        # trusting the runner image, as in the Linux release build.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang pkg-config libgtk-3-dev libx11-dev libxi-dev
       - name: Read the pinned toolchain
         id: tools
         run: |
